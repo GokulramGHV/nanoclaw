@@ -25,7 +25,7 @@ This skill adds three tools for agents, `post_card`, `update_card` and `ask`, an
 - The card's press rules are replaced by the template's current ones; the owner stays. If a click is still being saved the update waits about a second, then fails with a "busy" notice.
 - A locked or closed card stays locked and keeps its locked look and footer; no live control comes back.
 - Any session of the same agent group can update the card, not only the one that posted it. A card of another group, or an `ask` card, cannot be updated.
-- The update uses the card's own Slack instance token. A failure arrives as a system message starting `update_card failed:`.
+- The update uses the card's own Slack instance token. A failure arrives as a system message `update_card failed (card <cardId>, template "<name>"): <reason>` (the parts that are known; the same two facts are `cardId` and `cardTemplate` fields on the message).
 
 **`ask`**
 
@@ -326,7 +326,7 @@ A template with `version: 1`, or no version, is the old JSON block format. `post
 
 **A press answers "Please answer every question first."** An `ask` card needs an answer to every question before Send works.
 
-**The card does not post.** The agent receives a system message starting `post_card failed:` with the reason. Common reasons:
+**The card does not post.** The agent receives a system message `post_card failed (template "<name>"): <reason>` (`post_card failed: <reason>` when the template is unknown; `cardTemplate` is also a field on the message). Common reasons:
 
 - The chat is not a Slack chat. Cards can only be posted into a messaging group whose channel type is Slack.
 - The template is missing. The `.json` and `.oui` files must be at `groups/<folder>/plugins/<plugin>/cards/` for the agent group that posts it.

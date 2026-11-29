@@ -19,13 +19,14 @@ import type { Session } from '../../types.js';
 import { getCardById } from './db/kit-cards.js';
 import { kit } from './kit.js';
 import { notifyCardFailure } from './notify.js';
+import { failureText, type CardFacts } from './notice.js';
 import { CARD_ID_RE, shortMessage } from './post-card.js';
 import { slackClientForToken } from './slack-client.js';
 import { escapeEntities, findTemplate, TemplateError, validateData } from './template.js';
 
 class UpdateCardError extends Error {}
 
-async function updateCard(content: Record<string, unknown>, session: Session): Promise<void> {
+async function updateCard(content: Record<string, unknown>, session: Session, known: CardFacts = {}): Promise<void> {
   const { cardId } = content;
   if (typeof cardId !== 'string' || !CARD_ID_RE.test(cardId)) throw new UpdateCardError('invalid cardId');
 
@@ -35,6 +36,7 @@ async function updateCard(content: Record<string, unknown>, session: Session): P
     throw new UpdateCardError('no card with that id from this agent group');
   }
   const templateName = card.meta.template;
+  if (typeof templateName === 'string') known.cardTemplate = templateName;
   if (typeof templateName !== 'string' || templateName === '') throw new UpdateCardError('card has no template');
 
   const instance = card.meta.instance;
@@ -75,8 +77,9 @@ async function updateCard(content: Record<string, unknown>, session: Session): P
 }
 
 export async function handleUpdateCard(content: Record<string, unknown>, session: Session): Promise<void> {
+  const facts: CardFacts = typeof content.cardId === 'string' ? { cardId: content.cardId } : {};
   try {
-    await updateCard(content, session);
+    await updateCard(content, session, facts);
   } catch (err) {
     const reason =
       err instanceof UpdateCardError ||
@@ -88,7 +91,7 @@ export async function handleUpdateCard(content: Record<string, unknown>, session
     try {
       const answered =
         typeof content.inReplyTo === 'string' && content.inReplyTo !== '' ? content.inReplyTo : undefined;
-      await notifyCardFailure(session, `update_card failed: ${reason}`, answered);
+      await notifyCardFailure(session, failureText('update_card', reason, facts), answered, facts);
     } catch (notifyErr) {
       log.error('slack-ui: could not notify agent', { err: String(notifyErr) });
     }
