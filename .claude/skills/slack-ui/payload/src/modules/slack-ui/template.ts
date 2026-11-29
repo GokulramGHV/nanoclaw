@@ -143,14 +143,26 @@ function isRule(v: unknown): v is Rule {
     return Array.isArray(v.users) && v.users.length > 0 && v.users.every((u) => typeof u === 'string' && u.length > 0);
   }
   if (keys[0] === 'stateUser') return typeof v.stateUser === 'string' && v.stateUser.length > 0;
+  if (keys[0] === 'stateUsers') return typeof v.stateUsers === 'string' && v.stateUsers.length > 0;
   return false;
 }
 
-const RULE_HELP = '"owner", "anyone", {"group": "<id>"}, {"users": ["<id>", ...]} or {"stateUser": "<data field>"}';
+const RULE_HELP = '"owner", "anyone", {"group": "<id>"}, {"users": ["<id>", ...]}, {"stateUser": "<data field>"} or {"stateUsers": "<data field>"}';
 const SLACK_USER_ID_RE = /^[UW][A-Z0-9]{2,}$/;
+/** The kit lets nobody act when a stateUsers list is longer than this, so refuse it up front. */
+const MAX_STATE_USERS = 100;
 
 /** Data fields named by `stateUser` rules: the one person who may act is the Slack user id in that field. */
 export function stateUserFields(access: Access | undefined): string[] {
+  return ruleFields(access, 'stateUser');
+}
+
+/** Data fields named by `stateUsers` rules: the people who may act are the Slack user ids in that list. */
+export function stateUsersFields(access: Access | undefined): string[] {
+  return ruleFields(access, 'stateUsers');
+}
+
+function ruleFields(access: Access | undefined, kind: 'stateUser' | 'stateUsers'): string[] {
   if (!access) return [];
   const rules: unknown[] = [
     ...ACCESS_RULE_KEYS.map((k) => (access as Record<string, unknown>)[k]),
@@ -158,7 +170,8 @@ export function stateUserFields(access: Access | undefined): string[] {
   ];
   const out: string[] = [];
   for (const r of rules) {
-    if (isObj(r) && typeof r.stateUser === 'string' && !out.includes(r.stateUser)) out.push(r.stateUser);
+    const field = isObj(r) ? r[kind] : undefined;
+    if (typeof field === 'string' && !out.includes(field)) out.push(field);
   }
   return out;
 }
@@ -217,6 +230,12 @@ export function parseTemplate(json: string, name: string): CardTemplate {
         const spec = isObj(raw.data) ? raw.data[field] : undefined;
         if (!isObj(spec) || spec.type !== 'string') {
           problems.push(`access stateUser "${field}" must name a string field in data`);
+        }
+      }
+      for (const field of stateUsersFields(raw.access as Access)) {
+        const spec = isObj(raw.data) ? raw.data[field] : undefined;
+        if (!isObj(spec) || spec.type !== 'array' || spec.of !== 'string') {
+          problems.push(`access stateUsers "${field}" must name a field in data of type array with "of": "string"`);
         }
       }
     }
@@ -373,6 +392,19 @@ export function validateData(t: CardTemplate, data: unknown): Record<string, unk
     const v = out[field];
     if (v !== undefined && (typeof v !== 'string' || !SLACK_USER_ID_RE.test(v))) {
       problems.push(`field "${field}" must be a Slack user id like U012AB3CD (it decides who may act on the card)`);
+    }
+  }
+  for (const field of stateUsersFields(t.access)) {
+    const v = out[field];
+    if (v === undefined) continue;
+    const ok =
+      Array.isArray(v) &&
+      v.length <= MAX_STATE_USERS &&
+      v.every((u) => typeof u === 'string' && SLACK_USER_ID_RE.test(u));
+    if (!ok) {
+      problems.push(
+        `field "${field}" must be a list of at most ${MAX_STATE_USERS} Slack user ids like U012AB3CD (it decides who may act on the card)`,
+      );
     }
   }
   if (problems.length > 0) throw new TemplateError(problems);

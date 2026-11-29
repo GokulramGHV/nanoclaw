@@ -241,6 +241,25 @@ describe('parseTemplate', () => {
         /access\.buttons must be/,
       );
     });
+
+    it('accepts a stateUsers rule that names an array-of-string data field, and rejects one that does not', () => {
+      const withData = (data: unknown, access: unknown) => () =>
+        parseTemplate(JSON.stringify({ ...good, data, access }), 'x');
+      const list = { signers: { type: 'array', of: 'string' } };
+      expect(withData(list, { byId: { done: { stateUsers: 'signers' } } })).not.toThrow();
+      expect(withData(list, { buttons: { stateUsers: 'signers' } })).not.toThrow();
+      expect(withData({}, { byId: { done: { stateUsers: 'signers' } } })).toThrow(
+        /access stateUsers "signers" must name a field in data of type array with "of": "string"/,
+      );
+      expect(withData({ signers: { type: 'string' } }, { buttons: { stateUsers: 'signers' } })).toThrow(
+        /access stateUsers "signers" must name/,
+      );
+      expect(withData({ signers: { type: 'array', of: 'number' } }, { buttons: { stateUsers: 'signers' } })).toThrow(
+        /access stateUsers "signers" must name/,
+      );
+      expect(withData(list, { buttons: { stateUsers: '' } })).toThrow(/access\.buttons must be/);
+      expect(withData(list, { buttons: { stateUsers: ['U1'] } })).toThrow(/access\.buttons must be/);
+    });
   });
 });
 
@@ -402,5 +421,36 @@ describe('validateData with a stateUser rule', () => {
     expect(validateData(tpl({ data: { assignee: { type: 'string' } } }), { assignee: 'anyone' })).toEqual({
       assignee: 'anyone',
     });
+  });
+});
+
+describe('validateData with a stateUsers rule', () => {
+  const t = tpl({
+    data: { signers: { type: 'array', of: 'string' }, note: { type: 'string' } },
+    access: { byId: { done: { stateUsers: 'signers' } } },
+  });
+
+  it('accepts a list of Slack user ids, an empty list, or the field left out', () => {
+    expect(validateData(t, { signers: ['U012AB3CD', 'W012AB3CD'] })).toEqual({ signers: ['U012AB3CD', 'W012AB3CD'] });
+    expect(validateData(t, { signers: [] })).toEqual({ signers: [] });
+    expect(validateData(t, { note: 'x' })).toEqual({ note: 'x' });
+  });
+
+  it('refuses a list with anything that is not a Slack user id', () => {
+    for (const bad of ['', 'someone', '<@U012AB3CD>', 'u012ab3cd', 'S012AB3CD', 'U1']) {
+      expect(() => validateData(t, { signers: ['U012AB3CD', bad] })).toThrow(
+        /field "signers" must be a list of at most 100 Slack user ids/,
+      );
+    }
+  });
+
+  it('refuses more than 100 ids, even when the template allows a longer list', () => {
+    const big = tpl({
+      data: { signers: { type: 'array', of: 'string', maxItems: 200 } },
+      access: { byId: { done: { stateUsers: 'signers' } } },
+    });
+    const ids = Array.from({ length: 101 }, (_, i) => `U${String(i).padStart(6, '0')}`);
+    expect(() => validateData(big, { signers: ids })).toThrow(/at most 100/);
+    expect(validateData(big, { signers: ids.slice(0, 100) }).signers).toHaveLength(100);
   });
 });
