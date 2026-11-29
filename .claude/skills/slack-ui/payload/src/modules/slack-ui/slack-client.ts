@@ -3,7 +3,7 @@
  * bot token. The kit reads Slack's error code at `err.data.error` (for
  * `invalid_blocks` and for its failure text), so every failure is rethrown with
  * that field set. The error stays a `SlackApiError`, so its message still
- * reaches the agent in a `post_card failed:` notice.
+ * reaches the agent in a `post_card failed (template "x"): ...` notice.
  */
 import type { SlackClient } from 'slack-ui-kit';
 

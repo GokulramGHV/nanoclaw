@@ -4,7 +4,7 @@
  * The card keeps its template, owner, access rules and message. Any session of
  * the agent group may update it, so a scheduled task can refresh a card that
  * a chat session posted. The handler never throws to delivery; every failure
- * becomes an `update_card failed: ...` notice to the agent.
+ * becomes an `update_card failed (card c1, template "x"): ...` notice to the agent.
  */
 import { CardRenderError } from 'slack-ui-kit';
 

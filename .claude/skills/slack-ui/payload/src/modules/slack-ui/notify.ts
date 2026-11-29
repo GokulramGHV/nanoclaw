@@ -1,5 +1,5 @@
 /**
- * The `post_card failed: ...` notice to the agent. Same shape as the trunk
+ * The `post_card failed (template "x"): ...` / `update_card failed (card c1, template "x"): ...` notice to the agent. Same shape as the trunk
  * system notice (`notifyAgent` in approvals), plus `cardInReplyTo`: the inbound
  * message the failed card was answering, and `cardTemplate` / `cardId` when known (the text names them too). When the agent re-posts in reply to
  * this notice, the owner lookup follows it back to that person.

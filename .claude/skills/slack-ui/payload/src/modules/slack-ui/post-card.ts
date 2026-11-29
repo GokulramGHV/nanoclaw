@@ -3,7 +3,7 @@
  * own Slack chat. Order: find the v2 template and validate its data, check the
  * card id was not posted already, then hand the OpenUI Lang source to the kit,
  * which renders, posts and saves the card. The handler never throws to
- * delivery; every failure becomes a `post_card failed: ...` notice to the
+ * delivery; every failure becomes a `post_card failed (template "x"): ...` notice to the
  * agent (path-free, token-free).
  */
 import path from 'node:path';
