@@ -214,6 +214,9 @@ export function createTeamAccess(deps: TeamAccessDeps = realDeps) {
     const instance = event.instance ?? event.channelType;
     const isGroup = event.message.isGroup === true;
     const defaults = resolveWiringDefaults(instance, isGroup, agentGroup.name, event.channelType);
+    // In a channel the bot answers only when tagged. Slack's declared default is mention-sticky, which
+    // would wake it on every later reply in a thread it was tagged in once.
+    const engageMode = isGroup && defaults.engage_mode === 'mention-sticky' ? 'mention' : defaults.engage_mode;
     let mg = found?.mg;
     if (!mg) {
       await createMessagingGroupIfAbsent({
@@ -238,7 +241,7 @@ export function createTeamAccess(deps: TeamAccessDeps = realDeps) {
           id: wiringId,
           messaging_group_id: mg!.id,
           agent_group_id: cfg.agent_group_id,
-          engage_mode: defaults.engage_mode,
+          engage_mode: engageMode,
           engage_pattern: defaults.engage_pattern,
           // 'known' keeps anyone outside the user group (the permissions gate admits members only);
           // 'drop' means chatter nobody tagged is never read.
@@ -269,7 +272,7 @@ export function createTeamAccess(deps: TeamAccessDeps = realDeps) {
     log.info('Slack team access: channel auto-wired', {
       messagingGroupId: mg.id,
       agentGroupId: cfg.agent_group_id,
-      engageMode: defaults.engage_mode,
+      engageMode,
     });
     return mg;
   }
