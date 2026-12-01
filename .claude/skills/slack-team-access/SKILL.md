@@ -9,7 +9,7 @@ A team bot runs on its own Slack app (its own Slack channel-adapter instance). P
 
 1. **Slack Connect refusal.** In an externally shared channel (`conversations.info` says `is_ext_shared`), the message is dropped before anything else, even on a channel that is already wired. Nothing reaches any agent, the drop is recorded with its reason, and the tagger gets an ephemeral note (once per person per channel per hour).
 2. **User-group gate.** Only members of one Slack user group may engage. A non-member's chat message never reaches the agent, and is recorded as a drop. (Card buttons and form submits are not chat messages; see the known limit below.) If they tagged the bot or wrote in a DM they also get an ephemeral refusal note (same rate limit). This gate covers every channel and DM on that instance wired to the configured agent group, whether auto-wired or wired by hand.
-3. **Auto-wire.** When a member tags the bot in an unwired channel, or DMs it, the host creates the messaging group if needed and wires it to the configured agent group using the Slack adapter's declared wiring defaults (engage on mention in channels, thread sessions as declared), then routes the message. No approval card. A channel the owner denied stays denied. A non-member never triggers a wiring.
+3. **Auto-wire.** When a member tags the bot in an unwired channel, or DMs it, the host creates the messaging group if needed and wires it to the configured agent group using the Slack adapter's declared wiring defaults (engage on mention in channels, never mention-sticky; thread sessions as declared), then routes the message. No approval card. A channel the owner denied stays denied. A non-member never triggers a wiring.
 
 ## Security model
 

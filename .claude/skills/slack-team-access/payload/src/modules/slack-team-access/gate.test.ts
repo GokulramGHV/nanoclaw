@@ -33,7 +33,8 @@ import { createTeamAccess, type TeamAccessDeps } from './gate.js';
 
 const defaults: ChannelDefaults = {
   dm: { engageMode: 'pattern', engagePattern: '.', threads: true, unknownSenderPolicy: 'request_approval' },
-  group: { engageMode: 'mention', threads: true, sessionMode: 'per-thread', unknownSenderPolicy: 'request_approval' },
+  // Slack's real channel default: auto-wire must still wire channels as plain 'mention'.
+  group: { engageMode: 'mention-sticky', threads: true, sessionMode: 'per-thread', unknownSenderPolicy: 'request_approval' },
   mentions: 'platform',
 };
 registerChannelAdapter('slack', { factory: () => null, defaults });
@@ -270,7 +271,7 @@ describe('user-group gate and auto-wire', () => {
     expect(deliverMock).not.toHaveBeenCalled(); // no owner approval card
   });
 
-  it('member tag in an unwired channel: wired with declared defaults, routed, no approval card', async () => {
+  it('member tag in an unwired channel: wired with declared defaults (mention, never sticky), routed, no approval card', async () => {
     await configure();
     await routeInbound(event({}));
     const wirings = await wiringsOn('slack:C100');
