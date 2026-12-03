@@ -3,7 +3,7 @@
  * own Slack chat. Order: find the v2 template and validate its data, check the
  * card id was not posted already, then hand the OpenUI Lang source to the kit,
  * which renders, posts and saves the card. The handler never throws to
- * delivery; every failure becomes a `post_card failed: ...` notice to the
+ * delivery; every failure becomes a `post_card failed (template "x"): ...` notice to the
  * agent (path-free, token-free).
  */
 import path from 'node:path';
@@ -26,6 +26,7 @@ import type { MessagingGroup, Session } from '../../types.js';
 import { getCardById } from './db/kit-cards.js';
 import { kit } from './kit.js';
 import { notifyCardFailure } from './notify.js';
+import { failureText } from './notice.js';
 import { slackClientForToken } from './slack-client.js';
 import { escapeEntities, findTemplate, TemplateError, validateData } from './template.js';
 
@@ -376,7 +377,8 @@ export async function handlePostCard(content: Record<string, unknown>, session: 
     try {
       const answered =
         typeof content.inReplyTo === 'string' && content.inReplyTo !== '' ? content.inReplyTo : undefined;
-      await notifyCardFailure(session, `post_card failed: ${reason}`, answered);
+      const cardTemplate = typeof content.template === 'string' ? content.template.trim() : undefined;
+      await notifyCardFailure(session, failureText('post_card', reason, { cardTemplate }), answered, { cardTemplate });
     } catch (notifyErr) {
       log.error('slack-ui: could not notify agent', { err: String(notifyErr) });
     }

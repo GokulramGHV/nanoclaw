@@ -191,6 +191,24 @@ describe('registration', () => {
   });
 });
 
+describe('post_card with a TextArea next to a Button in Actions', () => {
+  it('renders and posts a card whose Actions holds a TextArea and a Button', async () => {
+    writeTemplate(
+      'reason-card',
+      JSON.stringify({ version: 2, data: {}, access: { byId: { go: 'anyone' } }, openui: 'reason-card.oui' }),
+      `root = Root([acts])
+$r = ""
+acts = Actions([ta, go])
+ta = TextArea("Reason", $r)
+go = Button("Go", Action([@Run(go)]))`,
+    );
+    await post({ cardId: 'reason-1', template: 'reason-card', data: {} });
+    expect(notify).not.toHaveBeenCalled();
+    expect(posts()).toHaveLength(1);
+    expect(JSON.stringify(posts()[0]!.args)).toContain('Reason');
+  });
+});
+
 describe('post_card replaces', () => {
   const methods = () => fake.calls.map((c) => c.method);
 
@@ -427,13 +445,25 @@ sel = MultiSelect("labels", $labels, [Option("adhoc", "adhoc"), Option("backlog"
     expect((await getCardById('card-1'))?.meta?.instance).toBe('other');
   });
 
+  describe('the notice names the card', () => {
+    it('puts the template in the text and in the structured facts', async () => {
+      await post({ template: 'nope' });
+      expect(notify.mock.calls[0]![1]).toMatch(/^post_card failed \(template "nope"\): /);
+      expect(notify.mock.calls[0]![3]).toEqual({ cardTemplate: 'nope' });
+    });
+    it('keeps the plain text when no template was given', async () => {
+      await post({ template: undefined });
+      expect(notify.mock.calls[0]![1]).toMatch(/^post_card failed: template is required/);
+    });
+  });
+
   describe('template format', () => {
     it('refuses a version 1 template with the exact text', async () => {
       writeTemplate('old', JSON.stringify({ version: 1, text: 't', data: {}, controls: {}, blocks: [] }), null);
       await post({ template: 'old' });
       expect(posts()).toHaveLength(0);
       expect(notify.mock.calls[0]![1]).toBe(
-        'post_card failed: template old uses the old JSON block format; rewrite it in OpenUI Lang (see the slack-ui skill)',
+        'post_card failed (template "old"): template old uses the old JSON block format; rewrite it in OpenUI Lang (see the slack-ui skill)',
       );
     });
 
@@ -447,7 +477,7 @@ sel = MultiSelect("labels", $labels, [Option("adhoc", "adhoc"), Option("backlog"
       writeTemplate('bad', JSON.stringify({ version: 2, data: {}, openui: name }), null);
       await post({ template: 'bad', data: {} });
       expect(posts()).toHaveLength(0);
-      expect(notify.mock.calls[0]![1]).toMatch(/^post_card failed: .*openui must be the plain file name/);
+      expect(notify.mock.calls[0]![1]).toMatch(/^post_card failed( \(template "[^"]*"\))?: .*openui must be the plain file name/);
     });
 
     it('refuses a template whose .oui file is missing', async () => {
@@ -481,7 +511,7 @@ sel = MultiSelect("labels", $labels, [Option("adhoc", "adhoc"), Option("backlog"
       fake.calls.length = 0;
       await post({}, { ...session, id: 'sess-2' });
       expect(fake.calls).toHaveLength(0);
-      expect(notify.mock.calls[0]![1]).toBe('post_card failed: card id already in use');
+      expect(notify.mock.calls[0]![1]).toBe(`post_card failed (template "${notify.mock.calls[0]![1].match(/template "([^"]+)"/)?.[1]}"): card id already in use`);
     });
   });
 
@@ -534,7 +564,7 @@ sel = MultiSelect("labels", $labels, [Option("adhoc", "adhoc"), Option("backlog"
     const failed = (re: RegExp) => {
       expect(posts()).toHaveLength(0);
       expect(notify).toHaveBeenCalledTimes(1);
-      expect(notify.mock.calls[0][1]).toMatch(/^post_card failed: /);
+      expect(notify.mock.calls[0][1]).toMatch(/^post_card failed( \(template "[^"]*"\))?: /);
       expect(notify.mock.calls[0][1]).toMatch(re);
       expect(notify.mock.calls[0][1]).not.toContain(groupDir);
       expect(notify.mock.calls[0][1]).not.toContain('xoxb-secret');
@@ -601,7 +631,7 @@ sel = MultiSelect("labels", $labels, [Option("adhoc", "adhoc"), Option("backlog"
     });
     await post();
     expect(await getCardById('card-1')).toBeUndefined();
-    expect(notify.mock.calls[0]![1]).toMatch(/^post_card failed: .*channel_not_found/);
+    expect(notify.mock.calls[0]![1]).toMatch(/^post_card failed( \(template "[^"]*"\))?: .*channel_not_found/);
   });
 
   it('a rejected card (invalid_blocks) becomes the kit text in the notice', async () => {
@@ -610,8 +640,8 @@ sel = MultiSelect("labels", $labels, [Option("adhoc", "adhoc"), Option("backlog"
     });
     await post();
     expect(await getCardById('card-1')).toBeUndefined();
-    expect(notify.mock.calls[0]![1]).toMatch(/^post_card failed: .+/);
-    expect(notify.mock.calls[0]![1]).not.toBe('post_card failed: unexpected error (see host log)');
+    expect(notify.mock.calls[0]![1]).toMatch(/^post_card failed( \(template "[^"]*"\))?: .+/);
+    expect(notify.mock.calls[0]![1]).not.toMatch(/^post_card failed( \(template "[^"]+"\))?: unexpected error \(see host log\)$/);
   });
 
   it('a template that cannot be rendered gets its own notice, without paths or tokens', async () => {
@@ -621,7 +651,7 @@ sel = MultiSelect("labels", $labels, [Option("adhoc", "adhoc"), Option("backlog"
     await post();
     expect(posts()).toHaveLength(0);
     const text = notify.mock.calls[0]![1] as string;
-    expect(text).toMatch(/^post_card failed: template demo-request could not be rendered: parse failed at \[path\]/);
+    expect(text).toMatch(/^post_card failed( \(template "[^"]*"\))?: template demo-request could not be rendered: parse failed at \[path\]/);
     expect(text).not.toContain(groupDir);
     expect(text).not.toContain('xoxb-secret');
     expect(text).not.toContain('stack line');
@@ -632,7 +662,7 @@ sel = MultiSelect("labels", $labels, [Option("adhoc", "adhoc"), Option("backlog"
       throw new Error('secret xoxb-secret leaked');
     });
     await expect(post()).resolves.toBeUndefined();
-    expect(notify.mock.calls[0][1]).toBe('post_card failed: unexpected error (see host log)');
+    expect(notify.mock.calls[0][1]).toMatch(/^post_card failed( \(template "[^"]+"\))?: unexpected error \(see host log\)$/);
   });
 
   it('passes the message the card answered to the failure notice', async () => {
@@ -794,7 +824,7 @@ describe('post_card from a scheduled task run', () => {
     ] as never);
     await post({}, taskSession);
     expect(posts()).toHaveLength(0);
-    expect(notify).toHaveBeenCalledWith(taskSession, expect.stringMatching(/not wired/), undefined);
+    expect(notify).toHaveBeenCalledWith(taskSession, expect.stringMatching(/not wired/), undefined, expect.anything());
   });
 
   it('refuses a task that recorded no route, as before', async () => {
@@ -802,7 +832,7 @@ describe('post_card from a scheduled task run', () => {
     vi.mocked(getMessagingGroupsByAgentGroup).mockResolvedValue([wiredMg] as never);
     await post({}, taskSession);
     expect(posts()).toHaveLength(0);
-    expect(notify).toHaveBeenCalledWith(taskSession, expect.stringMatching(/no chat/), undefined);
+    expect(notify).toHaveBeenCalledWith(taskSession, expect.stringMatching(/no chat/), undefined, expect.anything());
   });
 
   it('ignores a route the container supplies (only the host task row counts)', async () => {

@@ -5,7 +5,7 @@ description: Add interactive Slack cards and questions to NanoClaw agents. An ag
 
 # Slack UI cards
 
-This skill adds three tools for agents, `post_card`, `update_card` and `ask`, and the host code behind them. Cards are drawn and tracked by the `slack-ui-kit` package.
+This skill adds four tools for agents, `post_card`, `update_card`, `private_reply` and `ask`, and the host code behind them. Cards are drawn and tracked by the `slack-ui-kit` package.
 
 **`post_card`**
 
@@ -25,7 +25,14 @@ This skill adds three tools for agents, `post_card`, `update_card` and `ask`, an
 - The card's press rules are replaced by the template's current ones; the owner stays. If a click is still being saved the update waits about a second, then fails with a "busy" notice.
 - A locked or closed card stays locked and keeps its locked look and footer; no live control comes back.
 - Any session of the same agent group can update the card, not only the one that posted it. A card of another group, or an `ask` card, cannot be updated.
-- The update uses the card's own Slack instance token. A failure arrives as a system message starting `update_card failed:`.
+- The update uses the card's own Slack instance token. A failure arrives as a system message `update_card failed (card <cardId>, template "<name>"): <reason>` (the parts that are known; the same two facts are `cardId` and `cardTemplate` fields on the message).
+
+**`private_reply`**
+
+- The agent calls `private_reply({ user, text })` to send a message that only one Slack user in the current chat sees (Slack `chat.postEphemeral`, "only visible to you"). `user` is a Slack user id; `text` is Slack mrkdwn, up to 3000 characters. In a thread the reply goes to the thread.
+- The host does not keep its own member list. It lets Slack refuse a user who is not in the chat (`user_not_in_channel`); an ephemeral message is visible to its target alone, so a wrong id exposes nothing. Any failure arrives later as a system message `private_reply failed: <reason>` and nothing is posted publicly.
+- It posts only into the session's own chat (for a scheduled task's run, the chat the task came from). In an `agent-shared` session that chat is the one the session is routed to, which may not be the chat the agent is answering, so the person may not be a member there and Slack will refuse.
+- A `slack:U...` id is accepted and the `slack:` prefix is dropped. Slack does not keep ephemeral messages: they are gone when the person reloads, and they cannot be edited.
 
 **`ask`**
 
@@ -37,6 +44,8 @@ This skill adds three tools for agents, `post_card`, `update_card` and `ask`, an
 - The tool waits up to `timeout` seconds (30 to 300, default 300) and returns the answer as text. If nobody answers in time, the card stays open and a late answer arrives as a normal `ask_answer` message that wakes the agent.
 - In a Slack chat `ask` replaces `ask_user_question`, which is hidden there. Other channels keep `ask_user_question` and do not see `ask`.
 
+**`ncl slack-users lookup`** takes `--email <addr>` (the Slack user id of an active person) or `--id <U...>` (who a Slack user id is: `id`, `name`, `real_name`, `is_bot`, `is_app_user`, `deleted`; `is_bot` is true for bots and app users). Give exactly one. `--id` calls `users.info`, which needs the `users:read` scope.
+
 The host stores each card in a `ui_kit_cards` table in the central database.
 
 ## Prerequisites
@@ -45,7 +54,7 @@ The host stores each card in a `ui_kit_cards` table in the central database.
 - NanoClaw's click and form-submit handler seams must be present in `src/channels/question-render-registry.ts`.
 - The agent-runner needs the message-claim and tool-hiding seams (`container/agent-runner/src/message-claims.ts`, and `hideTool` in `container/agent-runner/src/mcp-tools/server.ts`). `ask` uses both.
 - NanoClaw's CLI registry must export `allowAtGroupScope` (`src/cli/registry.ts`). The `ncl slack-users` command uses it.
-- The Slack app needs the `chat:write` scope. It needs `usergroups:read` only if a template or an `ask` call uses a user-group rule.
+- The Slack app needs the `chat:write` scope (it also covers `private_reply`), and `users:read` for `ncl slack-users lookup --id`, and `usergroups:read` for `ncl slack-users group`. A template or an `ask` call with a user-group rule also needs `usergroups:read`.
 
 Check the code prerequisites. Each line must succeed; if one fails, stop and install what it names:
 
@@ -71,7 +80,7 @@ zod@4.6.7
 `slack-ui-kit` is not on npm. It installs from a GitHub release tag, pinned to that tag:
 
 ```nc:run effect:external
-pnpm add github:GokulramGHV/slack-ui-kit#v0.1.7
+pnpm add github:GokulramGHV/slack-ui-kit#v0.1.11
 ```
 
 The kit depends on `@openuidev/lang-core`, whose install script is telemetry. pnpm skips it, and it stays skipped: never add `@openuidev/lang-core` to `onlyBuiltDependencies` in `pnpm-workspace.yaml`. The module also sets `OPENUI_TELEMETRY_DISABLED=1` before the kit loads.
@@ -96,8 +105,11 @@ payload/src/modules/slack-ui/forms.ts -> src/modules/slack-ui/forms.ts
 payload/src/modules/slack-ui/index.ts -> src/modules/slack-ui/index.ts
 payload/src/modules/slack-ui/kit.ts -> src/modules/slack-ui/kit.ts
 payload/src/modules/slack-ui/notify.test.ts -> src/modules/slack-ui/notify.test.ts
+payload/src/modules/slack-ui/notice.ts -> src/modules/slack-ui/notice.ts
 payload/src/modules/slack-ui/notify.ts -> src/modules/slack-ui/notify.ts
 payload/src/modules/slack-ui/post-card.test.ts -> src/modules/slack-ui/post-card.test.ts
+payload/src/modules/slack-ui/private-reply.test.ts -> src/modules/slack-ui/private-reply.test.ts
+payload/src/modules/slack-ui/private-reply.ts -> src/modules/slack-ui/private-reply.ts
 payload/src/modules/slack-ui/post-card.ts -> src/modules/slack-ui/post-card.ts
 payload/src/modules/slack-ui/update-card.test.ts -> src/modules/slack-ui/update-card.test.ts
 payload/src/modules/slack-ui/update-card.ts -> src/modules/slack-ui/update-card.ts
@@ -117,6 +129,10 @@ payload/container/agent-runner/src/mcp-tools/post-card-registration.test.ts -> c
 payload/container/agent-runner/src/mcp-tools/post-card.instructions.md -> container/agent-runner/src/mcp-tools/post-card.instructions.md
 payload/container/agent-runner/src/mcp-tools/post-card.test.ts -> container/agent-runner/src/mcp-tools/post-card.test.ts
 payload/container/agent-runner/src/mcp-tools/post-card.ts -> container/agent-runner/src/mcp-tools/post-card.ts
+payload/container/agent-runner/src/mcp-tools/private-reply-registration.test.ts -> container/agent-runner/src/mcp-tools/private-reply-registration.test.ts
+payload/container/agent-runner/src/mcp-tools/private-reply.instructions.md -> container/agent-runner/src/mcp-tools/private-reply.instructions.md
+payload/container/agent-runner/src/mcp-tools/private-reply.test.ts -> container/agent-runner/src/mcp-tools/private-reply.test.ts
+payload/container/agent-runner/src/mcp-tools/private-reply.ts -> container/agent-runner/src/mcp-tools/private-reply.ts
 payload/container/agent-runner/src/mcp-tools/update-card-registration.test.ts -> container/agent-runner/src/mcp-tools/update-card-registration.test.ts
 payload/container/agent-runner/src/mcp-tools/update-card.instructions.md -> container/agent-runner/src/mcp-tools/update-card.instructions.md
 payload/container/agent-runner/src/mcp-tools/update-card.test.ts -> container/agent-runner/src/mcp-tools/update-card.test.ts
@@ -125,7 +141,7 @@ payload/container/agent-runner/src/mcp-tools/update-card.ts -> container/agent-r
 
 ### Register the host module
 
-Add this line at the end of `src/modules/index.ts`. Importing the module creates the `ui_kit_cards` table, registers the click, form-submit and card-event handlers, and registers the `post_card`, `update_card` and `ask` delivery actions:
+Add this line at the end of `src/modules/index.ts`. Importing the module creates the `ui_kit_cards` table, registers the click, form-submit and card-event handlers, and registers the `post_card`, `update_card`, `private_reply` and `ask` delivery actions:
 
 ```nc:append to:src/modules/index.ts
 import './slack-ui/index.js';
@@ -133,11 +149,12 @@ import './slack-ui/index.js';
 
 ### Register the agent tools
 
-Add these lines at the end of `container/agent-runner/src/mcp-tools/index.ts`. Imports run before the file's own code, so all three tools are registered before the MCP server starts:
+Add these lines at the end of `container/agent-runner/src/mcp-tools/index.ts`. Imports run before the file's own code, so all four tools are registered before the MCP server starts:
 
 ```nc:append to:container/agent-runner/src/mcp-tools/index.ts
 import './post-card.js';
 import './update-card.js';
+import './private-reply.js';
 import './ask.js';
 ```
 
@@ -163,10 +180,10 @@ Run the host tests and the container tests:
 
 ```nc:run effect:test
 pnpm exec vitest run src/modules/slack-ui
-cd container/agent-runner && bun test src/mcp-tools/post-card.test.ts src/mcp-tools/post-card-registration.test.ts src/mcp-tools/update-card.test.ts src/mcp-tools/update-card-registration.test.ts src/mcp-tools/ask.test.ts src/mcp-tools/ask-registration.test.ts
+cd container/agent-runner && bun test src/mcp-tools/post-card.test.ts src/mcp-tools/post-card-registration.test.ts src/mcp-tools/update-card.test.ts src/mcp-tools/update-card-registration.test.ts src/mcp-tools/private-reply.test.ts src/mcp-tools/private-reply-registration.test.ts src/mcp-tools/ask.test.ts src/mcp-tools/ask-registration.test.ts
 ```
 
-`registration.test.ts` imports the real modules barrel and fails if the `post_card`, `update_card` or `ask` action is not registered. `post-card-registration.test.ts`, `update-card-registration.test.ts` and `ask-registration.test.ts` fail if the MCP tools barrel does not import the tool.
+`registration.test.ts` imports the real modules barrel and fails if the `post_card`, `update_card`, `private_reply` or `ask` action is not registered. `post-card-registration.test.ts`, `update-card-registration.test.ts`, `private-reply-registration.test.ts` and `ask-registration.test.ts` fail if the MCP tools barrel does not import the tool.
 
 ## Writing a card template
 
@@ -236,7 +253,7 @@ Two ready-made examples, one with a user-group rule, are in this skill's `exampl
 - `byId`: a rule for one control, keyed by its statement name, for example `{ "ack": { "group": "S0EXAMPLE" } }`. A key that matches no statement does nothing.
 - `lock`: `"buttons"` (default), `"never"` or `{ "ids": ["create"] }`.
 
-A rule is `"owner"`, `"anyone"`, `{ "group": "<Slack user group id>" }`, `{ "users": ["U0EXAMPLE", "U0EXAMPLE2"] }` or `{ "stateUser": "<data field>" }`. `stateUser` lets only the Slack user whose id the agent put in that data field act, for a card meant for one person who is known only when it is posted. The field must be a `string` in `data`, and `post_card` and `update_card` refuse a value that is not a Slack user id. Never bind that field to an input on the card. A refused press gets a private note, no event and no lock. A refused input change also puts the control back on the clicker's screen.
+A rule is `"owner"`, `"anyone"`, `{ "group": "<Slack user group id>" }`, `{ "users": ["U0EXAMPLE", "U0EXAMPLE2"] }`, `{ "stateUser": "<data field>" }` or `{ "stateUsers": "<data field>" }`. `stateUser` lets only the Slack user whose id the agent put in that data field act, for a card meant for one person who is known only when it is posted. The field must be a `string` in `data`, and `post_card` and `update_card` refuse a value that is not a Slack user id. Never bind that field to an input on the card. A refused press gets a private note, no event and no lock. A refused input change also puts the control back on the clicker's screen. `stateUsers` is the same for a list of people: the field must be `{ "type": "array", "of": "string" }` in `data`, holding at most 100 Slack user ids, and anyone in it may act. An empty list lets nobody act.
 
 A group rule looks members up with `usergroups.users.list` (cached for 60 seconds). If the lookup fails or takes more than 1.5 seconds, the press is denied.
 
@@ -309,11 +326,15 @@ A template with `version: 1`, or no version, is the old JSON block format. `post
 
 `examples/cards/` holds the two demo templates written this way.
 
-## Looking up a Slack user by email
+## Looking up a Slack user by email or id
 
 `ncl slack-users lookup --email <addr>` turns a work email into a Slack user id, so an agent can mention a person or name them on a card. The host makes the call with the bot token of the Slack app the agent's chat runs on; the agent never sees a token. It returns `{ id, name, real_name }` for an active person and nothing else (no email, profile, phone or title). A missing, deactivated, bot or app user answers "no active Slack user with that email". In an `agent-shared` session the app is the one of the chat the session was created for, which may not be the chat it is answering.
 
-- The Slack app needs the `users:read` and `users:read.email` scopes. Without `users:read.email` the command says so.
+`ncl slack-users lookup --id <U...>` goes the other way: it says who a Slack user id is (for example the sender of a message, or whether an id is a bot). It calls `users.info` and returns `{ id, name, real_name, is_bot, is_app_user, deleted }` and nothing else. `is_bot` is true for bots and app users; `is_app_user` is true for app users only; `deleted` is true for a deactivated person. A bad id (not `U` or `W` followed by capitals and digits) is refused before any Slack call, and so is giving both or neither of `--email` and `--id`.
+
+`ncl slack-users group --handle <handle>` resolves a Slack user group handle (without the `@`) to `{ id, handle, name, members }`, where `members` is a list of user ids. It finds the group with `usergroups.list` (disabled groups are skipped), then lists its members with `usergroups.users.list`. An unknown handle answers "no Slack user group with that handle"; a bad handle is refused before any Slack call. It needs the `usergroups:read` scope.
+
+- The Slack app needs the `users:read` and `users:read.email` scopes. Without the one a lookup uses, the command says so. `group` needs `usergroups:read`.
 - It is read only, needs no approval, and is allowed at `cli_scope=group`. It works only from a Slack chat. From the host, pass `--instance <name>` (for example `slack`).
 
 ## Troubleshooting
@@ -326,7 +347,7 @@ A template with `version: 1`, or no version, is the old JSON block format. `post
 
 **A press answers "Please answer every question first."** An `ask` card needs an answer to every question before Send works.
 
-**The card does not post.** The agent receives a system message starting `post_card failed:` with the reason. Common reasons:
+**The card does not post.** The agent receives a system message `post_card failed (template "<name>"): <reason>` (`post_card failed: <reason>` when the template is unknown; `cardTemplate` is also a field on the message). Common reasons:
 
 - The chat is not a Slack chat. Cards can only be posted into a messaging group whose channel type is Slack.
 - The template is missing. The `.json` and `.oui` files must be at `groups/<folder>/plugins/<plugin>/cards/` for the agent group that posts it.

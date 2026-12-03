@@ -120,10 +120,18 @@ const update = (over: Record<string, unknown> = {}, s: Session = otherSession) =
 
 const updates = () => fake.calls.filter((c) => c.method === 'chat.update');
 
+describe('the notice names the card', () => {
+  it('names the card id alone when the card is not found', async () => {
+    await update({ cardId: 'card-zzz' });
+    expect(notify.mock.calls[0]![1]).toBe('update_card failed (card card-zzz): no card with that id from this agent group');
+    expect(notify.mock.calls[0]![3]).toEqual({ cardId: 'card-zzz' });
+  });
+});
+
 function failed(re: RegExp) {
   expect(updates()).toHaveLength(0);
   expect(notify).toHaveBeenCalledTimes(1);
-  expect(notify.mock.calls[0][1]).toMatch(/^update_card failed: /);
+  expect(notify.mock.calls[0][1]).toMatch(/^update_card failed( \([^)]*\))?: /);
   expect(notify.mock.calls[0][1]).toMatch(re);
   expect(notify.mock.calls[0][1]).not.toContain(groupDir);
   expect(notify.mock.calls[0][1]).not.toContain('xoxb-secret');
@@ -300,7 +308,7 @@ describe('update_card', () => {
     fake.updateError = Object.assign(new Error('message_not_found'), { name: 'SlackApiError' });
     await expect(update()).resolves.toBeUndefined();
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify.mock.calls[0][1]).toMatch(/^update_card failed: .*message_not_found/);
+    expect(notify.mock.calls[0][1]).toMatch(/^update_card failed \(card card-1, template "status"\): .*message_not_found/);
   });
 
   it('does not throw when the failure notice itself fails', async () => {
