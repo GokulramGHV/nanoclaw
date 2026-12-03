@@ -18,7 +18,7 @@ export function cleanFacts(facts: CardFacts | undefined): CardFacts {
  * `update_card failed (card <cardId>, template "<name>"): <reason>`, with whichever of the two is known; the plain
  * `<tool> failed: <reason>` when neither is.
  */
-export function failureText(tool: 'post_card' | 'update_card', reason: string, facts: CardFacts | undefined): string {
+export function failureText(tool: 'post_card' | 'update_card' | 'private_reply', reason: string, facts: CardFacts | undefined): string {
   const f = cleanFacts(facts);
   const known = [f.cardId ? `card ${f.cardId}` : '', f.cardTemplate ? `template "${f.cardTemplate}"` : ''].filter(Boolean);
   return `${tool} failed${known.length ? ` (${known.join(', ')})` : ''}: ${reason}`;

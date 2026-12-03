@@ -11,6 +11,7 @@
    ```typescript
    import './post-card.js';
    import './update-card.js';
+   import './private-reply.js';
    import './ask.js';
    ```
 
@@ -26,6 +27,10 @@
          container/agent-runner/src/mcp-tools/update-card.test.ts \
          container/agent-runner/src/mcp-tools/update-card.instructions.md \
          container/agent-runner/src/mcp-tools/update-card-registration.test.ts \
+         container/agent-runner/src/mcp-tools/private-reply.ts \
+         container/agent-runner/src/mcp-tools/private-reply.test.ts \
+         container/agent-runner/src/mcp-tools/private-reply.instructions.md \
+         container/agent-runner/src/mcp-tools/private-reply-registration.test.ts \
          container/agent-runner/src/mcp-tools/ask.ts \
          container/agent-runner/src/mcp-tools/ask.test.ts \
          container/agent-runner/src/mcp-tools/ask.instructions.md \

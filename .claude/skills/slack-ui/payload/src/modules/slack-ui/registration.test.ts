@@ -17,6 +17,10 @@ describe('slack-ui registration', () => {
     expect(getDeliveryAction('update_card')).toBeDefined();
   });
 
+  it('the modules barrel registers the private_reply delivery action', () => {
+    expect(getDeliveryAction('private_reply')).toBeDefined();
+  });
+
   it('the modules barrel registers the ask delivery action', () => {
     expect(getDeliveryAction('ask')).toBeDefined();
   });
