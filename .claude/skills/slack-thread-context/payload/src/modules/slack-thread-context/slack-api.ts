@@ -24,6 +24,7 @@ export interface SlackThreadMessage {
   text?: string;
   subtype?: string;
   bot_id?: string;
+  thread_ts?: string;
   username?: string;
   bot_profile?: { name?: string };
   files?: SlackFile[];
@@ -72,10 +73,11 @@ export async function fetchReplies(
   channel: string,
   threadTs: string,
   latest?: string,
+  maxPages = REPLIES_MAX_PAGES,
 ): Promise<{ messages: SlackThreadMessage[]; truncated: boolean }> {
   const messages: SlackThreadMessage[] = [];
   let cursor: string | undefined;
-  for (let page = 0; page < REPLIES_MAX_PAGES; page++) {
+  for (let page = 0; page < maxPages; page++) {
     const json = await slackForm(token, 'conversations.replies', {
       channel,
       ts: threadTs,
@@ -107,6 +109,25 @@ export async function isChannelMember(token: string, channel: string, userId: st
     if (!cursor) return false;
   }
   return false;
+}
+
+export interface ChannelInfo {
+  name?: string;
+  /** Private channel, group or multi-person DM: anyone outside it should not see its content. */
+  isPrivate: boolean;
+  /** Shared with another organization (Slack Connect). */
+  isExtShared: boolean;
+}
+
+/** What kind of conversation a channel id is. Throws SlackApiError. */
+export async function channelInfo(token: string, channel: string): Promise<ChannelInfo> {
+  const json = await slackForm(token, 'conversations.info', { channel });
+  const c = (json.channel ?? {}) as Record<string, unknown>;
+  return {
+    name: typeof c.name === 'string' && c.name ? c.name : undefined,
+    isPrivate: c.is_private === true || c.is_group === true || c.is_mpim === true || c.is_im === true,
+    isExtShared: c.is_ext_shared === true || c.is_shared === true,
+  };
 }
 
 export interface SlackPerson {

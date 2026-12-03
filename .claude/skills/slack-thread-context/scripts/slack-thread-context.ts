@@ -35,7 +35,12 @@ try {
     `${agentGroupId}: slack-thread-context ${(await isEnabled(agentGroupId)) ? 'enabled' : 'disabled'}, linked threads ${(await followsLinks(agentGroupId)) ? 'on' : 'off'}`,
   );
 } catch (err) {
-  console.error(err instanceof Error ? err.message : String(err));
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(
+    /no such (table|column)/i.test(message)
+      ? 'The settings table is missing or out of date: restart the host once (bash setup/lib/restart.sh) so its migrations run, then try again.'
+      : message,
+  );
   code = 1;
 } finally {
   await closeDb();
