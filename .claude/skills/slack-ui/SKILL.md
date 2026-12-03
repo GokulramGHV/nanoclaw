@@ -54,7 +54,7 @@ The host stores each card in a `ui_kit_cards` table in the central database.
 - NanoClaw's click and form-submit handler seams must be present in `src/channels/question-render-registry.ts`.
 - The agent-runner needs the message-claim and tool-hiding seams (`container/agent-runner/src/message-claims.ts`, and `hideTool` in `container/agent-runner/src/mcp-tools/server.ts`). `ask` uses both.
 - NanoClaw's CLI registry must export `allowAtGroupScope` (`src/cli/registry.ts`). The `ncl slack-users` command uses it.
-- The Slack app needs the `chat:write` scope (it also covers `private_reply`), and `users:read` for `ncl slack-users lookup --id`, and `usergroups:read` for `ncl slack-users group`. It needs `usergroups:read` only if a template or an `ask` call uses a user-group rule.
+- The Slack app needs the `chat:write` scope (it also covers `private_reply`), and `users:read` for `ncl slack-users lookup --id`, and `usergroups:read` for `ncl slack-users group`. A template or an `ask` call with a user-group rule also needs `usergroups:read`.
 
 Check the code prerequisites. Each line must succeed; if one fails, stop and install what it names:
 
