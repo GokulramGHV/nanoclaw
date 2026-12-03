@@ -66,12 +66,12 @@ export async function slackForm(
 export const REPLIES_PAGE_SIZE = 200;
 export const REPLIES_MAX_PAGES = 10;
 
-/** The thread's messages before `latest` (exclusive), root first, with whether the page cap cut the read short. */
+/** The thread's messages before `latest` (exclusive; all of them when omitted), root first, with whether the page cap cut the read short. */
 export async function fetchReplies(
   token: string,
   channel: string,
   threadTs: string,
-  latest: string,
+  latest?: string,
 ): Promise<{ messages: SlackThreadMessage[]; truncated: boolean }> {
   const messages: SlackThreadMessage[] = [];
   let cursor: string | undefined;
@@ -80,7 +80,7 @@ export async function fetchReplies(
       channel,
       ts: threadTs,
       latest,
-      inclusive: false,
+      inclusive: latest === undefined ? undefined : false,
       limit: REPLIES_PAGE_SIZE,
       cursor,
     });
@@ -91,6 +91,22 @@ export async function fetchReplies(
     if (!cursor) return { messages, truncated: false };
   }
   return { messages, truncated: true };
+}
+
+/** Page size and page cap of conversations.members. */
+export const MEMBERS_PAGE_SIZE = 1000;
+export const MEMBERS_MAX_PAGES = 5;
+
+/** Whether the user is a member of the channel. Past the page cap without finding them counts as not a member. Throws SlackApiError. */
+export async function isChannelMember(token: string, channel: string, userId: string): Promise<boolean> {
+  let cursor: string | undefined;
+  for (let page = 0; page < MEMBERS_MAX_PAGES; page++) {
+    const json = await slackForm(token, 'conversations.members', { channel, limit: MEMBERS_PAGE_SIZE, cursor });
+    if (((json.members as unknown[] | undefined) ?? []).includes(userId)) return true;
+    cursor = (json.response_metadata as { next_cursor?: string } | undefined)?.next_cursor || undefined;
+    if (!cursor) return false;
+  }
+  return false;
 }
 
 export interface SlackPerson {

@@ -26,11 +26,27 @@ Limits to know:
 - A file that fails to download after the block was written never appears; the host log has a warning.
 - Thread timestamps in the block show in the container's timezone, like every other message.
 
+## Linked threads (opt-in)
+
+Off by default, separately from the main switch. When on, the host also reads Slack threads that are linked from the conversation, so the agent can use them (for example, filing a ticket from a discussion that links an earlier thread). Turn it on per agent group with `links-on <agent-group-id>` and off with `links-off <agent-group-id>`. It only happens when both switches are on; `links-on` on a group with no row creates the row with thread context still off. A group that never turns it on sees no change and no extra Slack calls.
+
+What it does:
+
+- Finds Slack permalinks (`https://<workspace>.slack.com/archives/<channel>/p<16 digits>`, with or without `?thread_ts=...&cid=...`, in `<url>` or `<url|label>` markup) in the raw text of the tagging message and of every message line shown in the `slack-thread` block. The thread read is `thread_ts` when the link has one, else the linked message. Links to the current thread are ignored, duplicates collapse, and links to direct messages (channel ids starting with `D`) are skipped with a note.
+- Reads at most 3 linked threads (links found first, oldest message first, then the tagging message). If more were found, one line says "N more linked threads not read".
+- Privacy rule: a linked thread is read only if the person who tagged the agent is a member of the linked channel (`conversations.members`, up to 5 pages of 1,000; not found within that means not a member). Otherwise a line says the person who tagged you is not in that channel. If the tagger is unknown, every link is skipped with a note.
+- The bot must be in the linked channel too. If Slack answers `not_in_channel` or `channel_not_found`, a line asks for the bot to be invited. Any other Slack error appears as a line with Slack's error code.
+- The result is one `slack-linked-thread` block: a header line per linked thread ("Linked thread <link> in <channel id>:"), then its messages oldest first with author names and `(bot ...)` labels, framed as untrusted like the main block. Line ids are `<channel>:<ts>`. A linked thread already shown at an earlier tag in the same session is not shown again; a line says so.
+- Limits per linked thread: 100 messages (the first plus the last 99) and 10,000 characters (oldest after the first dropped), with a "Left out" line. Files in a linked thread are listed as "not downloaded: in a linked thread" and never fetched. Links inside a linked thread are not followed.
+- Timing: linked reads run concurrently and share the same deadline as the main reads. If they miss it, the block is a stub naming `/workspace/inbox/thread-<message ts>/linked-threads.md`, written when the reads finish. If the main thread itself missed the deadline, the links are found and read in the background too, and its stub mentions `linked-threads.md`.
+
+Needs no new scopes beyond the ones above for the history reads. The membership check needs `channels:read` and `groups:read`; without them every link is reported as a Slack error.
+
 ## Prerequisites
 
 - Slack installed with `/add-slack`.
 - The wake-context seam in `src/wake-context.ts`.
-- Bot scopes, all of them: `channels:history`, `groups:history`, `im:history`, `mpim:history`, `files:read`, `users:read`, `users:read.email`. Without `users:read.email` the email is left out; without the history scope for a conversation type the block says the thread could not be read; without `files:read` files are listed as skipped. After adding scopes, reinstall the Slack app and update the bot token.
+- Bot scopes, all of them: `channels:history`, `groups:history`, `im:history`, `mpim:history`, `files:read`, `users:read`, `users:read.email`. For linked threads also `channels:read` and `groups:read` (the membership check). Without `users:read.email` the email is left out; without the history scope for a conversation type the block says the thread could not be read; without `files:read` files are listed as skipped. After adding scopes, reinstall the Slack app and update the bot token.
 - The bot must be a member of the channel (or in the DM) to read its threads.
 
 Check the code prerequisites:
@@ -47,6 +63,8 @@ test -f src/wake-context.ts || { echo "slack-thread-context needs src/wake-conte
 ```nc:copy
 payload/src/modules/slack-thread-context/db/migrations.ts -> src/modules/slack-thread-context/db/migrations.ts
 payload/src/modules/slack-thread-context/index.ts -> src/modules/slack-thread-context/index.ts
+payload/src/modules/slack-thread-context/linked.test.ts -> src/modules/slack-thread-context/linked.test.ts
+payload/src/modules/slack-thread-context/links.ts -> src/modules/slack-thread-context/links.ts
 payload/src/modules/slack-thread-context/registration.test.ts -> src/modules/slack-thread-context/registration.test.ts
 payload/src/modules/slack-thread-context/settings.test.ts -> src/modules/slack-thread-context/settings.test.ts
 payload/src/modules/slack-thread-context/settings.ts -> src/modules/slack-thread-context/settings.ts
@@ -83,7 +101,7 @@ Switch it on for one agent group:
 pnpm exec tsx .claude/skills/slack-thread-context/scripts/slack-thread-context.ts enable <agent-group-id>
 ```
 
-Other commands: `disable <agent-group-id>` and `status <agent-group-id>`. The host reads the switch on each engaged message, so no restart is needed.
+Other commands: `disable <agent-group-id>`, `links-on <agent-group-id>`, `links-off <agent-group-id>` (see Linked threads) and `status <agent-group-id>` (prints both switches). The host reads the switch on each engaged message, so no restart is needed.
 
 Optional `.env` values (read on each message): `SLACK_THREAD_CONTEXT_MAX_MESSAGES` (default 200) and `SLACK_THREAD_CONTEXT_MAX_FILE_MB` (default 10).
 
