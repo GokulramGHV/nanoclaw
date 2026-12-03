@@ -12,6 +12,7 @@ import { allowAtGroupScope } from '../../cli/registry.js';
 import { registerResource } from '../../cli/crud.js';
 import { getMessagingGroup } from '../../db/messaging-groups.js';
 import { envValue } from '../../env.js';
+import { slackClientForToken } from './slack-client.js';
 
 const LOOKUP_TIMEOUT_MS = 5_000;
 const NOT_FOUND = 'no active Slack user with that email';
@@ -73,7 +74,7 @@ async function resolveInstance(
 /** A Slack users.* method, form-encoded. Every failure text is token free. */
 async function callUsersApi(
   token: string,
-  method: 'users.lookupByEmail' | 'users.info',
+  method: 'users.lookupByEmail' | 'users.info' | 'usergroups.list',
   params: Record<string, string>,
   scopeHint: string,
   notFound: string,
@@ -101,6 +102,49 @@ async function callUsersApi(
   if (code === 'missing_scope') throw new Error(`Slack lookup failed: the Slack app needs the ${scopeHint} scope`);
   // Only a plain error code is echoed; anything else (which could carry arbitrary text) is not.
   throw new Error(`Slack lookup failed: ${/^[a-z0-9_]{1,64}$/.test(code) ? code : 'unknown_error'}`);
+}
+
+/** A user group handle as Slack writes it (no `@`): lowercase letters, digits, `-`, `_`, `.`. */
+const HANDLE_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
+
+export interface SlackGroupMatch {
+  id: string;
+  handle: string;
+  name: string;
+  members: string[];
+}
+
+export async function lookupSlackGroup(
+  args: Record<string, unknown>,
+  ctx: { caller: string; messagingGroupId?: string },
+): Promise<SlackGroupMatch> {
+  const handle = typeof args.handle === 'string' ? args.handle.trim().toLowerCase() : '';
+  if (!HANDLE_RE.test(handle)) throw new Error('--handle must be a Slack user group handle without the @, such as team-core');
+  const instance = await resolveInstance(args, ctx);
+  const token = envValue(botTokenKeyForInstance(instance));
+  if (!token) throw new Error(`no Slack bot token is configured for instance "${instance}"`);
+  const NOT_FOUND_GROUP = 'no Slack user group with that handle';
+  const list = await callUsersApi(
+    token,
+    'usergroups.list',
+    { include_disabled: 'false', include_users: 'false' },
+    'usergroups:read',
+    NOT_FOUND_GROUP,
+  );
+  const groups = Array.isArray(list.usergroups) ? (list.usergroups as Record<string, any>[]) : [];
+  const group = groups.find(
+    (g) => typeof g?.id === 'string' && typeof g.handle === 'string' && g.handle.toLowerCase() === handle,
+  );
+  if (!group) throw new Error(NOT_FOUND_GROUP);
+  let users: string[] | undefined;
+  try {
+    users = (await slackClientForToken(token).usergroups!.users.list({ usergroup: group.id })).users;
+  } catch (err) {
+    const code = String((err as { data?: { error?: unknown } }).data?.error ?? '');
+    if (code === 'missing_scope') throw new Error('Slack lookup failed: the Slack app needs the usergroups:read scope');
+    throw new Error(`Slack lookup failed: ${/^[a-z0-9_]{1,64}$/.test(code) ? code : 'unknown_error'}`);
+  }
+  return { id: group.id, handle: group.handle, name: typeof group.name === 'string' ? group.name : '', members: users ?? [] };
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -164,6 +208,21 @@ registerResource({
   columns: [],
   operations: {},
   customOperations: {
+    group: {
+      access: 'open',
+      description:
+        'Resolve a Slack user group handle (without @) to its id, name and member user ids. Needs the Slack app scope usergroups:read.',
+      args: [
+        { name: 'handle', type: 'string', required: true, description: 'User group handle without the @.' },
+        { name: 'instance', type: 'string', description: 'Slack instance (host only; an agent uses its own chat).' },
+      ],
+      examples: ['ncl slack-users group --handle team-core'],
+      handler: (args, ctx) => lookupSlackGroup(args, ctx as { caller: string; messagingGroupId?: string }),
+      formatHuman: (data) => {
+        const g = data as SlackGroupMatch;
+        return `${g.id} @${g.handle} ${g.name} (${g.members.length} members): ${g.members.join(' ')}`;
+      },
+    },
     lookup: {
       access: 'open',
       description:

@@ -277,3 +277,63 @@ describe('ncl slack-users lookup --id', () => {
     expect((await lookup(agent('mg-slack'), { id: 'U0ADA1234' })).ok).toBe(true);
   });
 });
+
+describe('ncl slack-users group', () => {
+  const group = (args: Record<string, unknown>, ctx = agent('mg-slack')) =>
+    dispatch({ id: '1', command: 'slack-users-group', args }, ctx);
+  const replies = (...bodies: unknown[]) => {
+    for (const b of bodies) fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify(b)));
+  };
+  const list = { ok: true, usergroups: [{ id: 'S0OTHER', handle: 'other', name: 'Other' }, { id: 'S0CORE1', handle: 'team-core-engineering', name: 'Core Eng' }] };
+
+  it('finds the group by handle and returns its members', async () => {
+    replies(list, { ok: true, users: ['U0AAAAAAA', 'U0BBBBBBB'] });
+    const res = await group({ handle: ' Team-Core-Engineering ' });
+    expect(res).toMatchObject({
+      ok: true,
+      data: { id: 'S0CORE1', handle: 'team-core-engineering', name: 'Core Eng', members: ['U0AAAAAAA', 'U0BBBBBBB'] },
+    });
+    const [u1, i1] = fetchSpy.mock.calls[0]!;
+    expect(u1).toBe('https://slack.com/api/usergroups.list');
+    expect(String((i1 as RequestInit).body)).toBe('include_disabled=false&include_users=false');
+    const [u2, i2] = fetchSpy.mock.calls[1]!;
+    expect(u2).toBe('https://slack.com/api/usergroups.users.list');
+    expect(String((i2 as RequestInit).body)).toBe('usergroup=S0CORE1');
+  });
+
+  it('says so for an unknown handle, without listing members', async () => {
+    replies(list);
+    const res = await group({ handle: 'nope' });
+    expect(res.ok ? '' : res.error.message).toContain('no Slack user group with that handle');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the usergroups:read scope when it is missing', async () => {
+    replies({ ok: false, error: 'missing_scope' });
+    const res = await group({ handle: 'team-core' });
+    expect(res.ok ? '' : res.error.message).toContain('usergroups:read');
+    replies(list, { ok: false, error: 'missing_scope' });
+    const res2 = await group({ handle: 'team-core-engineering' });
+    expect(res2.ok ? '' : res2.error.message).toContain('usergroups:read');
+  });
+
+  it('refuses a bad handle before any call', async () => {
+    for (const handle of ['', '@team', 'a b', 'Team!', 'x'.repeat(81)]) {
+      const res = await group({ handle });
+      expect(res.ok ? '' : res.error.message).toContain('--handle must be');
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses a non-Slack chat, never leaks the token, and works at group scope', async () => {
+    const res = await group({ handle: 'team' }, agent('mg-tg'));
+    expect(res.ok ? '' : res.error.message).toContain('only works from a Slack chat');
+    replies({ ok: false, error: `bad ${TOKEN}-SLACK_BOT_TOKEN` });
+    const r2 = await group({ handle: 'team' });
+    expect(r2.ok ? '' : r2.error.message).not.toContain('SENTINEL');
+    await ensureContainerConfig('ag-1');
+    await updateContainerConfigScalars('ag-1', { cli_scope: 'group' } as never);
+    replies(list, { ok: true, users: [] });
+    expect((await group({ handle: 'other' })).ok).toBe(true);
+  });
+});

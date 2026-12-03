@@ -53,7 +53,7 @@ The host stores each card in a `ui_kit_cards` table in the central database.
 - NanoClaw's click and form-submit handler seams must be present in `src/channels/question-render-registry.ts`.
 - The agent-runner needs the message-claim and tool-hiding seams (`container/agent-runner/src/message-claims.ts`, and `hideTool` in `container/agent-runner/src/mcp-tools/server.ts`). `ask` uses both.
 - NanoClaw's CLI registry must export `allowAtGroupScope` (`src/cli/registry.ts`). The `ncl slack-users` command uses it.
-- The Slack app needs the `chat:write` scope (it also covers `private_reply`), and `users:read` for `ncl slack-users lookup --id`. It needs `usergroups:read` only if a template or an `ask` call uses a user-group rule.
+- The Slack app needs the `chat:write` scope (it also covers `private_reply`), and `users:read` for `ncl slack-users lookup --id`, and `usergroups:read` for `ncl slack-users group`. It needs `usergroups:read` only if a template or an `ask` call uses a user-group rule.
 
 Check the code prerequisites. Each line must succeed; if one fails, stop and install what it names:
 
@@ -330,7 +330,9 @@ A template with `version: 1`, or no version, is the old JSON block format. `post
 
 `ncl slack-users lookup --id <U...>` goes the other way: it says who a Slack user id is (for example the sender of a message, or whether an id is a bot). It calls `users.info` and returns `{ id, name, real_name, is_bot, is_app_user, deleted }` and nothing else. `is_bot` is true for bots and app users; `is_app_user` is true for app users only; `deleted` is true for a deactivated person. A bad id (not `U` or `W` followed by capitals and digits) is refused before any Slack call, and so is giving both or neither of `--email` and `--id`.
 
-- The Slack app needs the `users:read` and `users:read.email` scopes. Without the one a lookup uses, the command says so.
+`ncl slack-users group --handle <handle>` resolves a Slack user group handle (without the `@`) to `{ id, handle, name, members }`, where `members` is a list of user ids. It finds the group with `usergroups.list` (disabled groups are skipped), then lists its members with `usergroups.users.list`. An unknown handle answers "no Slack user group with that handle"; a bad handle is refused before any Slack call. It needs the `usergroups:read` scope.
+
+- The Slack app needs the `users:read` and `users:read.email` scopes. Without the one a lookup uses, the command says so. `group` needs `usergroups:read`.
 - It is read only, needs no approval, and is allowed at `cli_scope=group`. It works only from a Slack chat. From the host, pass `--instance <name>` (for example `slack`).
 
 ## Troubleshooting
