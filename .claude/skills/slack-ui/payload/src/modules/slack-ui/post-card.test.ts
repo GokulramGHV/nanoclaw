@@ -191,6 +191,24 @@ describe('registration', () => {
   });
 });
 
+describe('post_card with a TextArea next to a Button in Actions', () => {
+  it('renders and posts a card whose Actions holds a TextArea and a Button', async () => {
+    writeTemplate(
+      'reason-card',
+      JSON.stringify({ version: 2, data: {}, access: { byId: { go: 'anyone' } }, openui: 'reason-card.oui' }),
+      `root = Root([acts])
+$r = ""
+acts = Actions([ta, go])
+ta = TextArea("Reason", $r)
+go = Button("Go", Action([@Run(go)]))`,
+    );
+    await post({ cardId: 'reason-1', template: 'reason-card', data: {} });
+    expect(notify).not.toHaveBeenCalled();
+    expect(posts()).toHaveLength(1);
+    expect(JSON.stringify(posts()[0]!.args)).toContain('Reason');
+  });
+});
+
 describe('post_card replaces', () => {
   const methods = () => fake.calls.map((c) => c.method);
 
