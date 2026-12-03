@@ -51,7 +51,7 @@ export const privateReply: McpToolDefinition = {
     inputSchema: {
       type: 'object' as const,
       properties: {
-        user: { type: 'string', description: 'Slack user id of the one person who sees it, such as U012ABCDEF.' },
+        user: { type: 'string', description: 'Slack user id of the one person who sees it, such as U012ABCDEF (a `slack:U012ABCDEF` id is accepted).' },
         text: {
           type: 'string',
           description: `The message, in Slack mrkdwn. Up to ${MAX_TEXT_LENGTH} characters.`,
@@ -62,7 +62,7 @@ export const privateReply: McpToolDefinition = {
   },
   async handler(args) {
     const rawUser = args.user;
-    const user = typeof rawUser === 'string' ? rawUser.trim() : '';
+    const user = typeof rawUser === 'string' ? rawUser.trim().replace(/^slack:/, '') : '';
     if (!USER_ID_RE.test(user)) return err('user must be a Slack user id such as U012ABCDEF');
     const text = args.text;
     if (typeof text !== 'string' || !text.trim()) return err('text must be a non-empty string');

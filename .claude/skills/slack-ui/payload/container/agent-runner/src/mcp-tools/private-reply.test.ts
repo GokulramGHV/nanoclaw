@@ -24,6 +24,11 @@ describe('private_reply', () => {
     expect(result.content[0].text).toContain('Private reply to U012ABC queued');
   });
 
+  it('drops a slack: prefix', async () => {
+    await privateReply.handler({ user: 'slack:U012ABC', text: 'hi' });
+    expect(JSON.parse(getUndeliveredMessages()[0].content).user).toBe('U012ABC');
+  });
+
   it('requires user and text in the schema', () => {
     expect(privateReply.tool.name).toBe('private_reply');
     expect(privateReply.tool.inputSchema.required).toEqual(['user', 'text']);

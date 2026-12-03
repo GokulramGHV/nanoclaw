@@ -43,7 +43,7 @@ function slackReason(err: unknown): string {
 }
 
 async function privateReply(content: Record<string, unknown>, session: Session): Promise<void> {
-  const user = typeof content.user === 'string' ? content.user.trim() : '';
+  const user = typeof content.user === 'string' ? content.user.trim().replace(/^slack:/, '') : '';
   if (!USER_ID_RE.test(user)) throw new PrivateReplyError('user must be a Slack user id such as U012ABCDEF');
   const text = typeof content.text === 'string' ? content.text : '';
   if (!text.trim()) throw new PrivateReplyError('text must be a non-empty string');

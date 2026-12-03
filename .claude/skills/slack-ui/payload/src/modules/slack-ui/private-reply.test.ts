@@ -156,6 +156,11 @@ describe('private_reply', () => {
     failedWith(/unknown_error/);
   });
 
+  it('drops a slack: prefix from the user id', async () => {
+    await reply({ user: 'slack:U0AAAAAAA' });
+    expect(ephemerals()[0]!.args.user).toBe('U0AAAAAAA');
+  });
+
   it('refuses a bad user id, empty text or text over the cap before any Slack call', async () => {
     for (const over of [
       { user: 'u0aaaaaaa' },

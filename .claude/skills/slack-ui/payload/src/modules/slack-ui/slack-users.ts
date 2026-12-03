@@ -98,7 +98,7 @@ async function callUsersApi(
   }
   if (body.ok === true) return body;
   const code = String(body.error ?? `HTTP ${res.status}`);
-  if (code === 'users_not_found') throw new Error(notFound);
+  if (code === 'users_not_found' || code === 'user_not_found') throw new Error(notFound);
   if (code === 'missing_scope') throw new Error(`Slack lookup failed: the Slack app needs the ${scopeHint} scope`);
   // Only a plain error code is echoed; anything else (which could carry arbitrary text) is not.
   throw new Error(`Slack lookup failed: ${/^[a-z0-9_]{1,64}$/.test(code) ? code : 'unknown_error'}`);

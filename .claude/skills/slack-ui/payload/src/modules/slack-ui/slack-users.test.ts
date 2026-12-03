@@ -244,10 +244,10 @@ describe('ncl slack-users lookup --id', () => {
   });
 
   it('says so when Slack has no such user, and names the scope when it is missing', async () => {
-    slackReplies({ ok: false, error: 'user_not_found' });
-    expect(await errText(agent('mg-slack'), { id: 'U0ADA1234' })).toContain('Slack lookup failed: user_not_found');
-    slackReplies({ ok: false, error: 'users_not_found' });
-    expect(await errText(agent('mg-slack'), { id: 'U0ADA1234' })).toContain('no Slack user with that id');
+    for (const code of ['user_not_found', 'users_not_found']) {
+      slackReplies({ ok: false, error: code });
+      expect(await errText(agent('mg-slack'), { id: 'U0ADA1234' })).toContain('no Slack user with that id');
+    }
     slackReplies({ ok: false, error: 'missing_scope' });
     expect(await errText(agent('mg-slack'), { id: 'U0ADA1234' })).toContain('users:read scope');
   });

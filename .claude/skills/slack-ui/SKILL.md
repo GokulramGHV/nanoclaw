@@ -31,7 +31,8 @@ This skill adds four tools for agents, `post_card`, `update_card`, `private_repl
 
 - The agent calls `private_reply({ user, text })` to send a message that only one Slack user in the current chat sees (Slack `chat.postEphemeral`, "only visible to you"). `user` is a Slack user id; `text` is Slack mrkdwn, up to 3000 characters. In a thread the reply goes to the thread.
 - The host does not keep its own member list. It lets Slack refuse a user who is not in the chat (`user_not_in_channel`); an ephemeral message is visible to its target alone, so a wrong id exposes nothing. Any failure arrives later as a system message `private_reply failed: <reason>` and nothing is posted publicly.
-- It posts only into the session's own chat (for a scheduled task's run, the chat the task came from). Slack does not keep ephemeral messages: they are gone when the person reloads, and they cannot be edited.
+- It posts only into the session's own chat (for a scheduled task's run, the chat the task came from). In an `agent-shared` session that chat is the one the session is routed to, which may not be the chat the agent is answering, so the person may not be a member there and Slack will refuse.
+- A `slack:U...` id is accepted and the `slack:` prefix is dropped. Slack does not keep ephemeral messages: they are gone when the person reloads, and they cannot be edited.
 
 **`ask`**
 
@@ -104,6 +105,7 @@ payload/src/modules/slack-ui/forms.ts -> src/modules/slack-ui/forms.ts
 payload/src/modules/slack-ui/index.ts -> src/modules/slack-ui/index.ts
 payload/src/modules/slack-ui/kit.ts -> src/modules/slack-ui/kit.ts
 payload/src/modules/slack-ui/notify.test.ts -> src/modules/slack-ui/notify.test.ts
+payload/src/modules/slack-ui/notice.ts -> src/modules/slack-ui/notice.ts
 payload/src/modules/slack-ui/notify.ts -> src/modules/slack-ui/notify.ts
 payload/src/modules/slack-ui/post-card.test.ts -> src/modules/slack-ui/post-card.test.ts
 payload/src/modules/slack-ui/private-reply.test.ts -> src/modules/slack-ui/private-reply.test.ts
