@@ -173,3 +173,107 @@ describe('ncl slack-users lookup', () => {
     expect(help.ok && JSON.stringify(help.human ?? help.data)).toContain('slack-users');
   });
 });
+
+describe('ncl slack-users lookup --id', () => {
+  const userBody = (user: Record<string, unknown>) => ({ ok: true, user });
+
+  it('returns id, names and the bot flags only, through users.info', async () => {
+    slackReplies(
+      userBody({
+        id: 'U0ADA1234',
+        name: 'ada.l',
+        real_name: 'Ada Lovelace',
+        is_bot: false,
+        profile: { display_name: 'ada', email: 'ada@example.com', phone: '555', title: 'Eng' },
+        tz: 'UTC',
+      }),
+    );
+    const res = await lookup(agent('mg-slack'), { id: ' U0ADA1234 ' });
+    expect(res).toMatchObject({
+      ok: true,
+      data: { id: 'U0ADA1234', name: 'ada', real_name: 'Ada Lovelace', is_bot: false, is_app_user: false, deleted: false },
+    });
+    expect(Object.keys((res as { data: object }).data).sort()).toEqual([
+      'deleted',
+      'id',
+      'is_app_user',
+      'is_bot',
+      'name',
+      'real_name',
+    ]);
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe('https://slack.com/api/users.info');
+    expect(String((init as RequestInit).body)).toBe('user=U0ADA1234');
+  });
+
+  it('marks a bot and an app user as is_bot, and an app user as is_app_user', async () => {
+    slackReplies(userBody({ id: 'U0BOT1234', name: 'robo', real_name: 'Robo', is_bot: true }));
+    expect(await lookup(agent('mg-slack'), { id: 'U0BOT1234' })).toMatchObject({
+      ok: true,
+      data: { is_bot: true, is_app_user: false },
+    });
+    slackReplies(userBody({ id: 'U0APP1234', name: 'app', is_app_user: true }));
+    expect(await lookup(agent('mg-slack'), { id: 'U0APP1234' })).toMatchObject({
+      ok: true,
+      data: { is_bot: true, is_app_user: true, name: 'app' },
+    });
+  });
+
+  it('reports a deactivated user as deleted', async () => {
+    slackReplies(userBody({ id: 'U0OLD1234', name: 'old', real_name: 'Old', deleted: true }));
+    expect(await lookup(agent('mg-slack'), { id: 'U0OLD1234' })).toMatchObject({ ok: true, data: { deleted: true } });
+  });
+
+  it('prints one human line with the kind of account', async () => {
+    slackReplies(userBody({ id: 'U0BOT1234', name: 'robo', real_name: 'Robo Co', is_bot: true }));
+    const res = await dispatch({ id: '1', command: 'slack-users-lookup', args: { id: 'U0BOT1234' } }, agent('mg-slack'));
+    expect(res.ok && res.human).toBe('U0BOT1234 Robo Co [bot]');
+  });
+
+  it('refuses a bad id before any Slack call', async () => {
+    for (const id of ['nobody', 'u0ada1234', 'B0ADA1234', 'U1', 'U0 ADA1234', 'U0ADA1234\nx', `U${'A'.repeat(30)}`]) {
+      expect(await errText(agent('mg-slack'), { id })).toContain('--id must be a Slack user id');
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('needs exactly one of --email and --id, before any Slack call', async () => {
+    expect(await errText(agent('mg-slack'), {})).toContain('exactly one of --email or --id');
+    expect(await errText(agent('mg-slack'), { id: 'U0ADA1234', email: 'a@b.co' })).toContain('exactly one');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('says so when Slack has no such user, and names the scope when it is missing', async () => {
+    slackReplies({ ok: false, error: 'user_not_found' });
+    expect(await errText(agent('mg-slack'), { id: 'U0ADA1234' })).toContain('Slack lookup failed: user_not_found');
+    slackReplies({ ok: false, error: 'users_not_found' });
+    expect(await errText(agent('mg-slack'), { id: 'U0ADA1234' })).toContain('no Slack user with that id');
+    slackReplies({ ok: false, error: 'missing_scope' });
+    expect(await errText(agent('mg-slack'), { id: 'U0ADA1234' })).toContain('users:read scope');
+  });
+
+  it("uses the token of the chat's own instance and refuses a non-Slack chat", async () => {
+    slackReplies(userBody({ id: 'U0ADA1234', name: 'a' }));
+    await lookup(agent('mg-named'), { id: 'U0ADA1234' });
+    expect(((fetchSpy.mock.calls[0]![1] as RequestInit).headers as Record<string, string>).Authorization).toBe(
+      `Bearer ${TOKEN}-SLACK_BOT_TOKEN_ALPHA`,
+    );
+    expect(await errText(agent('mg-tg'), { id: 'U0ADA1234' })).toContain('only works from a Slack chat');
+  });
+
+  it('never puts the token in an error', async () => {
+    const texts: string[] = [];
+    slackReplies({ ok: false, error: `bad ${TOKEN}-SLACK_BOT_TOKEN` });
+    texts.push(await errText(agent('mg-slack'), { id: 'U0ADA1234' }));
+    fetchSpy.mockRejectedValue(new Error(`connect failed for ${TOKEN}-SLACK_BOT_TOKEN`));
+    texts.push(await errText(agent('mg-slack'), { id: 'U0ADA1234' }));
+    for (const t of texts) expect(t).not.toContain('SENTINEL');
+  });
+
+  it('works at group scope', async () => {
+    await ensureContainerConfig('ag-1');
+    await updateContainerConfigScalars('ag-1', { cli_scope: 'group' } as never);
+    slackReplies(userBody({ id: 'U0ADA1234', name: 'a' }));
+    expect((await lookup(agent('mg-slack'), { id: 'U0ADA1234' })).ok).toBe(true);
+  });
+});
