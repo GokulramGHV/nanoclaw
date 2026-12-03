@@ -126,7 +126,7 @@ export async function channelInfo(token: string, channel: string): Promise<Chann
   return {
     name: typeof c.name === 'string' && c.name ? c.name : undefined,
     isPrivate: c.is_private === true || c.is_group === true || c.is_mpim === true || c.is_im === true,
-    isExtShared: c.is_ext_shared === true || c.is_shared === true,
+    isExtShared: c.is_ext_shared === true,
   };
 }
 

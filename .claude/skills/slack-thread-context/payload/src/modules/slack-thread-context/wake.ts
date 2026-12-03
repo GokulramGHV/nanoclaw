@@ -499,9 +499,19 @@ function createLinkedRun(c: LinkedCtx, own: string, tagging: string) {
     return [...unique.values()];
   };
 
+  /** Why no linked thread may be read from this conversation (Slack Connect, or unknown), or null. */
+  let gate: Promise<string | null> | undefined;
+  const currentGate = (): Promise<string | null> =>
+    (gate ??= channelInfo(c.token, c.current.channel).then(
+      (info) => (info.isExtShared ? 'this channel is shared with another organization.' : null),
+      (err: unknown) => `this channel could not be checked (Slack error ${slackErrorCode(err)}).`,
+    ));
+
   async function readOne(link: Permalink): Promise<LinkedRead> {
     const notRead = (why: string): LinkedRead => ({ kind: 'note', tail: ` not read: ${why}` });
     try {
+      const closed = await currentGate();
+      if (closed) return { kind: 'note', tail: ' not read: the conversation is not open to linked threads.' };
       if (!c.askerId) return notRead('could not tell who tagged you.');
       const asker = c.askerId;
       const info = await memo(infos, link.channel, () => channelInfo(c.token, link.channel));
@@ -595,8 +605,13 @@ function createLinkedRun(c: LinkedCtx, own: string, tagging: string) {
     async finish(mainTexts: string[]): Promise<ContextLine[] | null> {
       try {
         const exclude = new Set<string>([currentKey]);
-        const plan1 = planLinks([...mainTexts, tagging], c.current, own, { exclude });
+        const overflow = new Set<string>();
+        const plan1 = planLinks([...mainTexts, tagging], c.current, own, { exclude, overflow });
         if (plan1.order.length === 0 && plan1.extra === 0) return null;
+        if (plan1.read.length > 0) {
+          const closed = await currentGate();
+          if (closed) return [note(`Linked threads not read: ${closed}`)];
+        }
         const visited = new Set<string>([currentKey]);
         /** A thread is shown once; its root decides. */
         const fresh = (r: LinkedRead | null): boolean => {
@@ -609,14 +624,16 @@ function createLinkedRun(c: LinkedCtx, own: string, tagging: string) {
         const level1: Entry[] = await Promise.all(
           plan1.order.map(async ({ link, direct }) => ({ link, read: direct ? null : await get(link), kids: [] })),
         );
-        const shown1 = level1.filter((e) => fresh(e.read));
+        const dup = new Set<Entry>();
+        for (const e of level1) if (!fresh(e.read)) dup.add(e);
+        const shown1 = level1.filter((e) => !dup.has(e));
         // Second level: links in the shown lines of each first-level thread, up to the total cap.
         let slots = MAX_LINKED_TOTAL - plan1.read.length;
         let extra = plan1.extra;
         await Promise.all(
           shown1.map(async (parent) => {
             if (parent.read?.kind !== 'thread') return;
-            const plan2 = planLinks(parent.read.texts, c.current, own, { exclude, max: Math.max(0, slots) });
+            const plan2 = planLinks(parent.read.texts, c.current, own, { exclude, overflow, max: Math.max(0, slots) });
             slots -= plan2.read.length;
             extra += plan2.extra;
             parent.kids = await Promise.all(
@@ -631,9 +648,17 @@ function createLinkedRun(c: LinkedCtx, own: string, tagging: string) {
           else if (e.read.kind === 'note') out.push(note(`${prefix}${e.read.tail}`));
           else out.push(note(`${prefix} in ${e.read.channelLabel}:`), ...e.read.lines);
         };
-        for (const e of shown1) {
+        const emitAlready = (e: Entry) => out.push(note(`Linked thread ${e.link.url}: already shown above.`));
+        for (const e of level1) {
+          if (dup.has(e)) {
+            emitAlready(e);
+            continue;
+          }
           emit(e);
-          for (const kid of e.kids) if (fresh(kid.read)) emit(kid, e.link.url);
+          for (const kid of e.kids) {
+            if (fresh(kid.read)) emit(kid, e.link.url);
+            else emitAlready(kid);
+          }
         }
         if (extra > 0) out.push(note(`${extra} more linked thread${extra === 1 ? '' : 's'} not read`));
         return out;
@@ -719,7 +744,7 @@ async function read(
     askerId,
     time,
     current,
-    inDm: channel.startsWith('D') || input.mg.is_group === 0,
+    inDm: channel.startsWith('D'),
     seen: () => (seenHeld ??= seenTimestamps(input).catch(() => new Set<string>())),
   };
   // The tagging message's links start reading now; the shown thread lines' links are added once known.

@@ -59,25 +59,29 @@ export function planLinks(
   texts: string[],
   current: { channel: string; ts: string },
   own: string,
-  opts: { exclude?: Set<string>; max?: number } = {},
+  opts: { exclude?: Set<string>; overflow?: Set<string>; max?: number } = {},
 ): LinkPlan {
   /** `<channel>:<thread ts>` keys already taken; filled as links are planned. */
   const seen = opts.exclude ?? new Set<string>();
+  /** Keys of links over the cap, so each is counted once and none is mistaken for a planned link. */
+  const overflow = opts.overflow ?? new Set<string>();
   const max = opts.max ?? MAX_LINKED_THREADS;
   const plan: LinkPlan = { read: [], direct: [], extra: 0, order: [] };
   for (const text of texts) {
     for (const link of findPermalinks(text)) {
       if (link.channel === current.channel && (link.threadTs === current.ts || link.ts === own)) continue;
       const key = `${link.channel}:${link.threadTs}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (seen.has(key) || overflow.has(key)) continue;
       if (link.channel.startsWith('D')) {
+        seen.add(key);
         plan.direct.push(link);
         plan.order.push({ link, direct: true });
       } else if (plan.read.length < max) {
+        seen.add(key);
         plan.read.push(link);
         plan.order.push({ link, direct: false });
       } else {
+        overflow.add(key);
         plan.extra++;
       }
     }

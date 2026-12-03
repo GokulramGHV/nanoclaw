@@ -663,3 +663,77 @@ describe('depth 2', () => {
     expect(md).toContain('deep');
   });
 });
+
+describe('fix round 2', () => {
+  it('does not trust is_group: a C channel stored as is_group 0 is not a DM', async () => {
+    fake.info.C2 = { name: 'secret', is_private: true };
+    const inp = input(wrap(link('C2')));
+    (inp.mg as { is_group: number }).is_group = 0;
+    expect(texts(await threadContext(inp))[0]).toMatch(/it is in a private channel/);
+  });
+
+  it('reads nothing when the current channel is Slack Connect, naming one note', async () => {
+    fake.info.C1 = { name: 'shared', is_ext_shared: true };
+    fake.linked[`C2:${KEY}`] = [lmsg(0)];
+    const t = texts(await threadContext(input(wrap(link('C2')))));
+    expect(t).toEqual(['Linked threads not read: this channel is shared with another organization.']);
+    expect(fake.calls.some((c) => c.method === 'conversations.replies' && c.body.get('channel') === 'C2')).toBe(false);
+  });
+
+  it('reads nothing when the current channel cannot be checked', async () => {
+    fake.info.C1 = 'missing_scope';
+    const t = texts(await threadContext(input(wrap(link('C2')))));
+    expect(t).toEqual(['Linked threads not read: this channel could not be checked (Slack error missing_scope).']);
+  });
+
+  it('does not look at the current channel when there is nothing to read', async () => {
+    await threadContext(input('no links here'));
+    expect(fake.calls.some((c) => c.method === 'conversations.info')).toBe(false);
+  });
+
+  it('uses is_ext_shared alone: is_shared without it is read, on both channels', async () => {
+    fake.info.C1 = { name: 'here', is_shared: true };
+    fake.info.C2 = { name: 'there', is_shared: true };
+    fake.linked[`C2:${KEY}`] = [lmsg(0)];
+    expect(texts(await threadContext(input(wrap(link('C2')))))).toContain('linked 0');
+  });
+
+  it('plans only links that fit at level 2 and counts each over-cap link once', async () => {
+    const q = (c: string[]) => [lmsg(0, { text: c.map((x) => wrap(link(x))).join(' ') })];
+    fake.linked[`C2:${KEY}`] = q(['C5', 'C6', 'C7']);
+    fake.linked[`C3:${KEY}`] = q(['C7']);
+    fake.linked[`C4:${KEY}`] = [lmsg(0)];
+    for (const c of ['C5', 'C6', 'C7']) fake.linked[`${c}:${KEY}`] = [lmsg(0)];
+    const t = texts(await threadContext(input(['C2', 'C3', 'C4'].map((x) => wrap(link(x))).join(' '))));
+    expect(countHeaders(t, 'C5') + countHeaders(t, 'C6')).toBe(2);
+    expect(countHeaders(t, 'C7')).toBe(0);
+    expect(t.filter((x) => x.endsWith('more linked thread not read'))).toEqual(['1 more linked thread not read']);
+  });
+
+  it('notes a planned link whose thread was already shown above', async () => {
+    const reply = { ts: '1796284999.000100', thread_ts: LINK_TS, user: 'U2', text: 'a reply' };
+    const replyLink = link('C2', 'p1796284999000100');
+    fake.linked[`C2:${reply.ts}`] = [reply];
+    fake.linked[`C2:${LINK_TS}`] = [lmsg(0), reply];
+    const t = texts(
+      await threadContext(
+        input(`${wrap(link('C2', 'p1796291118793279', `?thread_ts=${LINK_TS}`))} ${wrap(replyLink)}`),
+      ),
+    );
+    expect(countHeaders(t, 'C2')).toBe(1);
+    expect(t).toContain(`Linked thread ${replyLink}: already shown above.`);
+  });
+
+  it('notes an already-shown thread at level 2 too', async () => {
+    const reply = { ts: '1796284999.000100', thread_ts: LINK_TS, user: 'U2', text: 'a reply' };
+    const replyLink = link('C3', 'p1796284999000100');
+    const threadLink = link('C3', 'p1796291118793279', `?thread_ts=${LINK_TS}`);
+    fake.linked[`C2:${KEY}`] = [lmsg(0, { text: wrap(threadLink) })];
+    fake.linked[`C4:${KEY}`] = [lmsg(0, { text: wrap(replyLink) })];
+    fake.linked[`C3:${reply.ts}`] = [reply];
+    fake.linked[`C3:${LINK_TS}`] = [lmsg(0), reply];
+    const t = texts(await threadContext(input(`${wrap(link('C2'))} ${wrap(link('C4'))}`)));
+    expect(countHeaders(t, 'C3')).toBe(1);
+    expect(t).toContain(`Linked thread ${replyLink}: already shown above.`);
+  });
+});
