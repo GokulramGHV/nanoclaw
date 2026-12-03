@@ -5,8 +5,18 @@ import { inboxFolderName, isSafeAttachmentName } from '../../attachment-safety.j
 import { AnchoredDir } from '../../anchored-dir.js';
 import { sessionDir, withExistingMailboxSession } from '../../session-manager.js';
 import { registerWakeContext, type ContextBlock, type ContextLine, type WakeContextInput } from '../../wake-context.js';
-import { isEnabled } from './settings.js';
-import { fetchReplies, permalink, userInfo, type SlackFile, type SlackThreadMessage } from './slack-api.js';
+import { MAX_LINKED_TOTAL, planLinks, type Permalink } from './links.js';
+import { followsLinks, isEnabled } from './settings.js';
+import {
+  channelInfo,
+  fetchReplies,
+  isChannelMember,
+  permalink,
+  userInfo,
+  type ChannelInfo,
+  type SlackFile,
+  type SlackThreadMessage,
+} from './slack-api.js';
 
 /** Messages kept before the engaged one, besides the thread's first. */
 export const DEFAULT_MAX_MESSAGES = 200;
@@ -37,6 +47,7 @@ export function tsBefore(a: string, b: string): boolean {
 }
 
 const SLACK_TS = /^\d+\.\d+$/;
+const LINKED_ID = /^[A-Z0-9]+:\d+\.\d+$/;
 
 interface Trigger {
   id?: string;
@@ -79,6 +90,10 @@ async function seenTimestamps(input: WakeContextInput): Promise<Set<string>> {
       // Lines this provider showed at an earlier tag count as held.
       if (c.block?.tag === 'slack-thread' && Array.isArray(c.block.lines)) {
         for (const l of c.block.lines) if (typeof l?.id === 'string' && SLACK_TS.test(l.id)) seen.add(l.id);
+      }
+      // Linked-thread lines carry `<channel>:<ts>` ids, so they never collide with a thread timestamp.
+      if (c.block?.tag === 'slack-linked-thread' && Array.isArray(c.block.lines)) {
+        for (const l of c.block.lines) if (typeof l?.id === 'string' && LINKED_ID.test(l.id)) seen.add(l.id);
       }
       // eslint-disable-next-line no-catch-all/no-catch-all -- a row that is not JSON holds no timestamp
     } catch {
@@ -136,11 +151,13 @@ const UNTRUSTED =
 const FILE_TOTAL_MS = 15_000;
 const FILE_CONCURRENCY = 3;
 const DEFAULT_DEADLINE_MS = 1200;
+const LINKED_FILE = 'linked-threads.md';
 
 /** Background work in flight; tests await it. */
 const background = new Set<Promise<unknown>>();
-export function backgroundIdle(): Promise<void> {
-  return Promise.all([...background]).then(() => undefined);
+export async function backgroundIdle(): Promise<void> {
+  // Background work can start more background work, so wait until none is left.
+  while (background.size > 0) await Promise.all([...background]);
 }
 function detach(work: Promise<unknown>): void {
   const p = work.catch((err: unknown) =>
@@ -228,8 +245,9 @@ function writeInBackground(
   capBytes: number,
   downloads: PlannedFile[],
   threadMd?: string,
+  linkedMd?: string,
 ): void {
-  if (!threadMd && downloads.length === 0) return;
+  if (!threadMd && !linkedMd && downloads.length === 0) return;
   detach(
     (async () => {
       const dir = AnchoredDir.open(sessionDir(input.agentGroup.id, input.session.id), ['inbox', folder], true);
@@ -238,9 +256,13 @@ function writeInBackground(
         return;
       }
       try {
-        if (threadMd) {
+        for (const [name, md] of [
+          ['thread.md', threadMd],
+          [LINKED_FILE, linkedMd],
+        ] as const) {
+          if (!md) continue;
           try {
-            dir.writeNewFile('thread.md', Buffer.from(threadMd, 'utf8'));
+            dir.writeNewFile(name, Buffer.from(md, 'utf8'));
           } catch (err) {
             if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
           }
@@ -262,6 +284,12 @@ function writeInBackground(
       }
     })(),
   );
+}
+
+function senderLabel(m: SlackThreadMessage, names: Map<string, string>): string {
+  const who = m.user ? (names.get(m.user) ?? m.user) : (m.username ?? m.bot_profile?.name ?? 'unknown');
+  const label = cleanName(who);
+  return isBot(m) ? `${label} (bot${m.bot_id ? ` ${m.bot_id}` : ''})` : `${label} (${m.user ?? 'no id'})`;
 }
 
 function clip(text: string): string {
@@ -371,9 +399,7 @@ function render(model: ThreadModel, folder: string, capBytes: number, time: stri
       notes.push(plan.note);
       if (plan.download) planned.set(m.ts, [...(planned.get(m.ts) ?? []), plan.download]);
     }
-    const who = m.user ? (model.names.get(m.user) ?? m.user) : (m.username ?? m.bot_profile?.name ?? 'unknown');
-    const label = cleanName(who);
-    const sender = isBot(m) ? `${label} (bot${m.bot_id ? ` ${m.bot_id}` : ''})` : `${label} (${m.user ?? 'no id'})`;
+    const sender = senderLabel(m, model.names);
     const body = [clip(plainText(m.text ?? '', model.names)), ...notes].filter(Boolean).join('\n');
     return { id: m.ts, sender, time: new Date(Number(m.ts.split('.')[0]) * 1000).toISOString(), text: body };
   };
@@ -406,6 +432,293 @@ function render(model: ThreadModel, folder: string, capBytes: number, time: stri
   return { lines: out, downloads };
 }
 
+/** Linked threads: limits, and the wording of the block. */
+const LINKED_MAX_MESSAGES = 100;
+const LINKED_MAX_CHARS = 10_000;
+const LINKED_MAX_PAGES = 2;
+const LINKED_MAX_AUTHORS = 15;
+
+const slackErrorCode = (err: unknown): string =>
+  /failed: (\S+)$/.exec(err instanceof Error ? err.message : '')?.[1] ?? 'unknown_error';
+
+interface LinkedCtx {
+  token: string;
+  askerId: string | undefined;
+  time: string;
+  /** The conversation the reply lands in. */
+  current: { channel: string; ts: string };
+  /** The conversation is a DM with the bot, so only the tagger sees the reply. */
+  inDm: boolean;
+  /** Message ids the session already holds, read at most once. */
+  seen: () => Promise<Set<string>>;
+}
+
+type LinkedRead =
+  | { kind: 'note'; tail: string; rootKey?: string }
+  | { kind: 'thread'; channelLabel: string; rootKey: string; lines: ContextLine[]; texts: string[] };
+
+const LINKED_ERRORS: Record<string, string> = {
+  not_in_channel: ' not read: the bot is not in that channel (invite it to read linked threads there).',
+  channel_not_found:
+    ' not read: the bot cannot see that channel (it may be in another workspace, or the bot is not in it).',
+};
+
+/** Raw links in the tagging message: its text, plus the urls of link nodes (the text keeps only a link's label). */
+function taggingLinkText(content: Record<string, any>): string {
+  const urls: string[] = [];
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 40) return;
+    const n = node as { type?: string; url?: unknown; children?: unknown };
+    if (n.type === 'link' && typeof n.url === 'string') urls.push(n.url);
+    if (Array.isArray(n.children)) for (const child of n.children) walk(child, depth + 1);
+  };
+  walk(content.formatted, 0);
+  return [typeof content.text === 'string' ? content.text : '', ...urls].join('\n');
+}
+
+/**
+ * Reading the Slack threads linked from a conversation, up to two levels deep. The tagging message's links start
+ * reading at once (`start`); `finish` merges in the links of the shown thread lines and reads the second level.
+ * Nothing here throws.
+ */
+function createLinkedRun(c: LinkedCtx, own: string, tagging: string) {
+  const cache = new Map<string, Promise<LinkedRead>>();
+  const infos = new Map<string, Promise<ChannelInfo>>();
+  const members = new Map<string, Promise<boolean>>();
+  const memo = <T>(m: Map<string, Promise<T>>, k: string, make: () => Promise<T>) => {
+    let p = m.get(k);
+    if (!p) m.set(k, (p = make()));
+    return p;
+  };
+  const key = (l: Permalink) => `${l.channel}:${l.threadTs}`;
+  const currentKey = `${c.current.channel}:${c.current.ts}`;
+  const note = (text: string): ContextLine => ({ sender: NOTE_SENDER, time: c.time, text });
+  const dedupe = (ms: SlackThreadMessage[]) => {
+    const unique = new Map<string, SlackThreadMessage>();
+    for (const m of ms) if (!unique.has(m.ts)) unique.set(m.ts, m);
+    return [...unique.values()];
+  };
+
+  /** Why no linked thread may be read from this conversation (Slack Connect, or unknown), or null. */
+  let gate: Promise<string | null> | undefined;
+  const currentGate = (): Promise<string | null> =>
+    // A DM's only other member is the tagger, who passes the membership check anyway; checking it would need im:read.
+    (gate ??= c.inDm
+      ? Promise.resolve(null)
+      : channelInfo(c.token, c.current.channel).then(
+          (info) => (info.isExtShared ? 'this channel is shared with another organization.' : null),
+          (err: unknown) => `this channel could not be checked (Slack error ${slackErrorCode(err)}).`,
+        ));
+
+  async function readOne(link: Permalink): Promise<LinkedRead> {
+    const notRead = (why: string): LinkedRead => ({ kind: 'note', tail: ` not read: ${why}` });
+    try {
+      const closed = await currentGate();
+      if (closed) return { kind: 'note', tail: ' not read: the conversation is not open to linked threads.' };
+      if (!c.askerId) return notRead('could not tell who tagged you.');
+      const asker = c.askerId;
+      const info = await memo(infos, link.channel, () => channelInfo(c.token, link.channel));
+      if (info.isExtShared) return notRead('it is in a Slack Connect channel shared with another organization.');
+      if (info.isPrivate && !(link.channel === c.current.channel || c.inDm)) {
+        return notRead(
+          'it is in a private channel, and this conversation may include people who are not in it. Ask me in a DM to read it.',
+        );
+      }
+      if (!(await memo(members, link.channel, () => isChannelMember(c.token, link.channel, asker)))) {
+        return notRead('the person who tagged you is not in that channel.');
+      }
+      const held = await c.seen();
+      const already = (rootKey?: string): LinkedRead => ({
+        kind: 'note',
+        tail: ' was already shown to you earlier in this session.',
+        rootKey,
+      });
+      if (held.has(key(link))) return already(key(link));
+      let replies = await fetchReplies(c.token, link.channel, link.threadTs, undefined, LINKED_MAX_PAGES);
+      let all = dedupe(replies.messages);
+      // A link to a reply gives just that message; read its whole thread instead.
+      const parent = all[0]?.thread_ts;
+      if (all.length > 0 && parent && parent !== all[0].ts) {
+        replies = await fetchReplies(c.token, link.channel, parent, undefined, LINKED_MAX_PAGES);
+        all = dedupe(replies.messages);
+      }
+      if (all.length === 0) return notRead('Slack returned no messages.');
+      const rootKey = `${link.channel}:${all[0].ts}`;
+      if (held.has(rootKey)) return already(rootKey);
+      const overCount = Math.max(0, all.length - LINKED_MAX_MESSAGES);
+      const kept = overCount > 0 ? [all[0], ...all.slice(-(LINKED_MAX_MESSAGES - 1))] : all;
+      const wanted = [...new Set(kept.map((m) => m.user).filter((u): u is string => !!u))].slice(0, LINKED_MAX_AUTHORS);
+      const people = await Promise.all(wanted.map(async (id) => [id, await userInfo(c.token, id)] as const));
+      const names = new Map<string, string>(people.flatMap(([id, p]) => (p ? [[id, p.name] as const] : [])));
+      const raw = new Map<string, string>();
+      const toLine = (m: SlackThreadMessage): ContextLine => {
+        const notes = (m.files ?? []).map(
+          (f) => `[file: ${cleanName(f.name || f.title || 'file')} — not downloaded: in a linked thread]`,
+        );
+        const id = `${link.channel}:${m.ts}`;
+        raw.set(id, m.text ?? '');
+        const body = [clip(plainText(m.text ?? '', names)), ...notes].filter(Boolean).join('\n');
+        return {
+          id,
+          sender: senderLabel(m, names),
+          time: new Date(Number(m.ts.split('.')[0]) * 1000).toISOString(),
+          text: body,
+        };
+      };
+      const first = toLine(kept[0]);
+      let rest = kept.slice(1).map(toLine);
+      let dropped = overCount;
+      const size = (ls: ContextLine[]) => [first, ...ls].reduce((n, l) => n + l.text.length + l.sender.length + 40, 0);
+      while (rest.length > 0 && size(rest) > LINKED_MAX_CHARS) {
+        rest = rest.slice(1);
+        dropped++;
+      }
+      const left: string[] = [];
+      if (dropped > 0) left.push(`${dropped} older message${dropped === 1 ? '' : 's'} after the first are not shown`);
+      if (replies.truncated) left.push('the thread is longer than could be read');
+      const lines = [first, ...(left.length > 0 ? [note(`Left out: ${left.join('; ')}.`)] : []), ...rest];
+      return {
+        kind: 'thread',
+        channelLabel: info.name ? `#${cleanName(info.name)}` : link.channel,
+        rootKey,
+        lines,
+        texts: [first, ...rest].map((l) => raw.get(l.id!) ?? ''),
+      };
+    } catch (err) {
+      const code = slackErrorCode(err);
+      if (!LINKED_ERRORS[code]) log.warn('Linked Slack thread could not be read', { channel: link.channel, code });
+      return { kind: 'note', tail: LINKED_ERRORS[code] ?? ` not read: Slack error ${code}.` };
+    }
+  }
+
+  const get = (link: Permalink) => memo(cache, key(link), () => readOne(link));
+
+  /** Start reading the tagging message's links without waiting for the thread. */
+  const early = planLinks([tagging], c.current, own, { exclude: new Set([currentKey]) });
+  for (const link of early.read) void get(link);
+
+  interface Entry {
+    link: Permalink;
+    read: LinkedRead | null;
+    kids: Entry[];
+  }
+
+  return {
+    /** Lines for everything linked from `mainTexts` (the shown thread lines) and the tagging message; null when nothing is. */
+    async finish(mainTexts: string[]): Promise<ContextLine[] | null> {
+      try {
+        const exclude = new Set<string>([currentKey]);
+        const overflow = new Set<string>();
+        const plan1 = planLinks([...mainTexts, tagging], c.current, own, { exclude, overflow });
+        if (plan1.order.length === 0 && plan1.extra === 0) return null;
+        if (plan1.read.length > 0) {
+          const closed = await currentGate();
+          if (closed) return [note(`Linked threads not read: ${closed}`)];
+        }
+        const visited = new Set<string>([currentKey]);
+        /** A thread is shown once; its root decides. */
+        const fresh = (r: LinkedRead | null): boolean => {
+          if (r?.kind !== 'thread') return true; // notes show nothing, so they claim no root
+          if (visited.has(r.rootKey)) return false;
+          visited.add(r.rootKey);
+          exclude.add(r.rootKey);
+          return true;
+        };
+        const level1: Entry[] = await Promise.all(
+          plan1.order.map(async ({ link, direct }) => ({ link, read: direct ? null : await get(link), kids: [] })),
+        );
+        const dup = new Set<Entry>();
+        for (const e of level1) if (!fresh(e.read)) dup.add(e);
+        const shown1 = level1.filter((e) => !dup.has(e));
+        // Second level: links in the shown lines of each first-level thread, up to the total cap.
+        let slots = MAX_LINKED_TOTAL - plan1.read.length;
+        let extra = plan1.extra;
+        await Promise.all(
+          shown1.map(async (parent) => {
+            if (parent.read?.kind !== 'thread') return;
+            const plan2 = planLinks(parent.read.texts, c.current, own, { exclude, overflow, max: Math.max(0, slots) });
+            slots -= plan2.read.length;
+            extra += plan2.extra;
+            parent.kids = await Promise.all(
+              plan2.order.map(async ({ link, direct }) => ({ link, read: direct ? null : await get(link), kids: [] })),
+            );
+          }),
+        );
+        const out: ContextLine[] = [];
+        const emit = (e: Entry, from?: string) => {
+          const prefix = `Linked thread${from ? ` (from ${from})` : ''} ${e.link.url}`;
+          if (e.read === null) out.push(note(`${prefix} not read: it is in a direct message.`));
+          else if (e.read.kind === 'note') out.push(note(`${prefix}${e.read.tail}`));
+          else out.push(note(`${prefix} in ${e.read.channelLabel}:`), ...e.read.lines);
+        };
+        const emitAlready = (e: Entry) => out.push(note(`Linked thread ${e.link.url}: already shown above.`));
+        for (const e of level1) {
+          if (dup.has(e)) {
+            emitAlready(e);
+            continue;
+          }
+          emit(e);
+          for (const kid of e.kids) {
+            if (fresh(kid.read)) emit(kid, e.link.url);
+            else emitAlready(kid);
+          }
+        }
+        if (extra > 0) out.push(note(`${extra} more linked thread${extra === 1 ? '' : 's'} not read`));
+        return out;
+        // eslint-disable-next-line no-catch-all/no-catch-all -- context only: no linked block is better than a failed wake
+      } catch (err) {
+        log.warn('Linked Slack threads failed', { err: err instanceof Error ? err.message : String(err) });
+        return null;
+      }
+    },
+  };
+}
+
+const LINKED_ABOUT = `Slack threads linked from this conversation, read because they were linked, each oldest message first. ${UNTRUSTED}`;
+
+function linkedBlock(lines: ContextLine[]): ContextBlock {
+  return { key: 'linked', tag: 'slack-linked-thread', about: LINKED_ABOUT, lines };
+}
+
+function linkedStub(path: string, time: string): ContextBlock {
+  return linkedBlock([
+    {
+      sender: NOTE_SENDER,
+      time,
+      text: `The linked threads are still being read. They are being written to ${path}; read that file before answering. If it is not there yet, wait a few seconds and read again.`,
+    },
+  ]);
+}
+
+/** Resolve to the work's result, or 'miss' once `ms` have passed. */
+async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | 'miss'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const miss = new Promise<'miss'>((resolve) => {
+    timer = setTimeout(() => resolve('miss'), Math.max(0, ms));
+  });
+  try {
+    return await Promise.race([work, miss]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Raw Slack text of the messages a rendered thread block shows. */
+function shownRaw(model: ThreadModel, out: Rendered): string[] {
+  const byId = new Map<string, string>();
+  for (const m of [...(model.rootIsNew && model.root ? [model.root] : []), ...model.kept]) byId.set(m.ts, m.text ?? '');
+  return out.lines.flatMap((l) => (l.id ? [byId.get(l.id) ?? ''] : []));
+}
+
+async function linksOn(agentGroupId: string): Promise<boolean> {
+  try {
+    return (await followsLinks(agentGroupId)) === true;
+    // eslint-disable-next-line no-catch-all/no-catch-all -- a switch that cannot be read means off
+  } catch {
+    return false;
+  }
+}
+
 const asMarkdown = (lines: ContextLine[]) =>
   `${UNTRUSTED}\n\n${lines.map((l) => `[${l.time}] ${l.sender}: ${l.text}`).join('\n\n')}\n`;
 
@@ -425,6 +738,25 @@ async function read(
   const rawAsker = [content.senderId, content.author?.userId].find((v): v is string => typeof v === 'string');
   const askerId = rawAsker?.split(':').pop();
   const folder = inboxFolderName(`thread-${own}`) ?? `thread-${own.replace('.', '-')}`;
+  const started = Date.now();
+  const follow = await linksOn(input.agentGroup.id);
+  const current = thread ?? { channel, ts: own };
+  let seenHeld: Promise<Set<string>> | undefined;
+  const linkedCtx: LinkedCtx = {
+    token,
+    askerId,
+    time,
+    current,
+    inDm: channel.startsWith('D'),
+    seen: () => (seenHeld ??= seenTimestamps(input).catch(() => new Set<string>())),
+  };
+  // The tagging message's links start reading now; the shown thread lines' links are added once known.
+  const run = follow ? createLinkedRun(linkedCtx, own, taggingLinkText(content)) : null;
+  const linkedFor = (texts: string[]) => run!.finish(texts);
+  const linkedPath = `/workspace/inbox/${folder}/${LINKED_FILE}`;
+  // Not in a thread: only the tagging message can link, so start now.
+  const earlyLinked = run && !thread ? linkedFor([]) : null;
+  let mainTexts: string[] | null = thread ? null : [];
 
   // Text reads: started together, answered within the deadline or not at all.
   const askerWork = Promise.all([
@@ -459,12 +791,15 @@ async function read(
           {
             sender: NOTE_SENDER,
             time,
-            text: `The thread is still being read. It is being written to ${path}; read that file before answering. If it is not there yet, wait a few seconds and read again.`,
+            text: `The thread is still being read. It is being written to ${path}; read that file before answering. If it is not there yet, wait a few seconds and read again.${
+              follow ? ` Slack threads linked from it, if any, are written to ${linkedPath}.` : ''
+            }`,
           },
         ],
       });
       detach(
-        threadWork.then((r) => {
+        threadWork.then(async (r) => {
+          let texts: string[] = [];
           if ('err' in r) {
             log.warn('Slack thread could not be read', {
               sessionId: input.session.id,
@@ -478,10 +813,14 @@ async function read(
               [],
               `The thread could not be read: ${r.err instanceof Error ? r.err.message : 'Slack error'}\n`,
             );
-            return;
+          } else {
+            const out = render(r.model, folder, capBytes, time);
+            writeInBackground(input, folder, token, capBytes, out.downloads, asMarkdown(out.lines));
+            if (follow) texts = shownRaw(r.model, out);
           }
-          const out = render(r.model, folder, capBytes, time);
-          writeInBackground(input, folder, token, capBytes, out.downloads, asMarkdown(out.lines));
+          if (!follow) return;
+          const lines = await linkedFor(texts);
+          if (lines) writeInBackground(input, folder, token, capBytes, [], undefined, asMarkdown(lines));
         }),
       );
     } else if (threadRes && 'err' in threadRes) {
@@ -490,8 +829,10 @@ async function read(
         err: threadRes.err instanceof Error ? threadRes.err.message : String(threadRes.err),
       });
       blocks.push(failureBlock(input, threadRes.err instanceof Error ? threadRes.err.message : 'Slack error'));
+      mainTexts = [];
     } else if (threadRes) {
       const out = render(threadRes.model, folder, capBytes, time);
+      mainTexts = shownRaw(threadRes.model, out);
       writeInBackground(input, folder, token, capBytes, out.downloads);
       if (out.lines.length > 0) {
         blocks.push({
@@ -501,6 +842,21 @@ async function read(
           lines: out.lines,
         });
       }
+    }
+  }
+
+  const linkedWork = earlyLinked ?? (follow && mainTexts ? linkedFor(mainTexts) : null);
+  if (linkedWork) {
+    const result = await withDeadline(linkedWork, deadlineMs - (Date.now() - started));
+    if (result === 'miss') {
+      blocks.push(linkedStub(linkedPath, time));
+      detach(
+        linkedWork.then((lines) => {
+          if (lines) writeInBackground(input, folder, token, capBytes, [], undefined, asMarkdown(lines));
+        }),
+      );
+    } else if (result && result.length > 0) {
+      blocks.push(linkedBlock(result));
     }
   }
 

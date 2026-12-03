@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { root } = vi.hoisted(() => ({ root: `${process.env.TMPDIR ?? '/tmp'}/slack-thread-ctx-${process.pid}` }));
 
 vi.mock('../../wake-context.js', () => ({ registerWakeContext: vi.fn() }));
-vi.mock('./settings.js', () => ({ isEnabled: vi.fn() }));
+vi.mock('./settings.js', () => ({ isEnabled: vi.fn(), followsLinks: vi.fn(async () => false) }));
 vi.mock('../../channels/slack-lib.js', async (orig) => ({
   ...(await orig<typeof import('../../channels/slack-lib.js')>()),
   botTokenKeyForInstance: (i: string) => `TOKEN_${i}`,

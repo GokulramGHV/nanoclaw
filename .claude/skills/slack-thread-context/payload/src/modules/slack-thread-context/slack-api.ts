@@ -24,6 +24,7 @@ export interface SlackThreadMessage {
   text?: string;
   subtype?: string;
   bot_id?: string;
+  thread_ts?: string;
   username?: string;
   bot_profile?: { name?: string };
   files?: SlackFile[];
@@ -66,21 +67,22 @@ export async function slackForm(
 export const REPLIES_PAGE_SIZE = 200;
 export const REPLIES_MAX_PAGES = 10;
 
-/** The thread's messages before `latest` (exclusive), root first, with whether the page cap cut the read short. */
+/** The thread's messages before `latest` (exclusive; all of them when omitted), root first, with whether the page cap cut the read short. */
 export async function fetchReplies(
   token: string,
   channel: string,
   threadTs: string,
-  latest: string,
+  latest?: string,
+  maxPages = REPLIES_MAX_PAGES,
 ): Promise<{ messages: SlackThreadMessage[]; truncated: boolean }> {
   const messages: SlackThreadMessage[] = [];
   let cursor: string | undefined;
-  for (let page = 0; page < REPLIES_MAX_PAGES; page++) {
+  for (let page = 0; page < maxPages; page++) {
     const json = await slackForm(token, 'conversations.replies', {
       channel,
       ts: threadTs,
       latest,
-      inclusive: false,
+      inclusive: latest === undefined ? undefined : false,
       limit: REPLIES_PAGE_SIZE,
       cursor,
     });
@@ -91,6 +93,41 @@ export async function fetchReplies(
     if (!cursor) return { messages, truncated: false };
   }
   return { messages, truncated: true };
+}
+
+/** Page size and page cap of conversations.members. */
+export const MEMBERS_PAGE_SIZE = 1000;
+export const MEMBERS_MAX_PAGES = 5;
+
+/** Whether the user is a member of the channel. Past the page cap without finding them counts as not a member. Throws SlackApiError. */
+export async function isChannelMember(token: string, channel: string, userId: string): Promise<boolean> {
+  let cursor: string | undefined;
+  for (let page = 0; page < MEMBERS_MAX_PAGES; page++) {
+    const json = await slackForm(token, 'conversations.members', { channel, limit: MEMBERS_PAGE_SIZE, cursor });
+    if (((json.members as unknown[] | undefined) ?? []).includes(userId)) return true;
+    cursor = (json.response_metadata as { next_cursor?: string } | undefined)?.next_cursor || undefined;
+    if (!cursor) return false;
+  }
+  return false;
+}
+
+export interface ChannelInfo {
+  name?: string;
+  /** Private channel, group or multi-person DM: anyone outside it should not see its content. */
+  isPrivate: boolean;
+  /** Shared with another organization (Slack Connect). */
+  isExtShared: boolean;
+}
+
+/** What kind of conversation a channel id is. Throws SlackApiError. */
+export async function channelInfo(token: string, channel: string): Promise<ChannelInfo> {
+  const json = await slackForm(token, 'conversations.info', { channel });
+  const c = (json.channel ?? {}) as Record<string, unknown>;
+  return {
+    name: typeof c.name === 'string' && c.name ? c.name : undefined,
+    isPrivate: c.is_private === true || c.is_group === true || c.is_mpim === true || c.is_im === true,
+    isExtShared: c.is_ext_shared === true,
+  };
 }
 
 export interface SlackPerson {

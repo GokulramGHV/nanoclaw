@@ -14,3 +14,12 @@ registerMigration({
     `);
   },
 });
+
+/** A second switch: also read the Slack threads linked from the conversation. Off by default. */
+registerMigration({
+  version: 2,
+  name: 'module:slack-thread-context:add-follow-links',
+  async up(db) {
+    await db.exec(`ALTER TABLE thread_context_settings ADD COLUMN follow_links INTEGER NOT NULL DEFAULT 0;`);
+  },
+});
