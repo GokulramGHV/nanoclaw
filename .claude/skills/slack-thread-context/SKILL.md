@@ -44,7 +44,7 @@ What it does:
 
 - Slack installed with `/add-slack`.
 - The wake-context seam in `src/wake-context.ts`.
-- Bot scopes, all of them: `channels:history`, `groups:history`, `im:history`, `mpim:history`, `files:read`, `users:read`, `users:read.email`. For linked threads also `channels:read` and `groups:read` (the membership and channel type checks; `mpim:read` and `im:read` cover multi-person DMs). Without `users:read.email` the email is left out; without the history scope for a conversation type the block says the thread could not be read; without `files:read` files are listed as skipped. After adding scopes, reinstall the Slack app and update the bot token.
+- Bot scopes, all of them: `channels:history`, `groups:history`, `im:history`, `mpim:history`, `files:read`, `users:read`, `users:read.email`. For linked threads also `channels:read` and `groups:read` (the membership and channel type checks; `mpim:read` covers multi-person DMs; a DM with the bot is never checked, so `im:read` is not needed). Without `users:read.email` the email is left out; without the history scope for a conversation type the block says the thread could not be read; without `files:read` files are listed as skipped. After adding scopes, reinstall the Slack app and update the bot token.
 - The bot must be a member of the channel (or in the DM) to read its threads.
 
 Check the code prerequisites:

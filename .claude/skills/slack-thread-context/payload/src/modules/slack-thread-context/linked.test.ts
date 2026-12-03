@@ -686,6 +686,27 @@ describe('fix round 2', () => {
     expect(t).toEqual(['Linked threads not read: this channel could not be checked (Slack error missing_scope).']);
   });
 
+  it('does not check the current channel in a DM (no im:read needed) and still reads', async () => {
+    fake.info.D1 = 'missing_scope';
+    fake.linked[`C2:${KEY}`] = [lmsg(0)];
+    const t = texts(await threadContext(input(wrap(link('C2')), { threadId: `slack:D1:${ENGAGED}` })));
+    expect(t).toContain('linked 0');
+    expect(fake.calls.some((c) => c.method === 'conversations.info' && c.body.get('channel') === 'D1')).toBe(false);
+  });
+
+  it('gives each link its own "earlier in this session" note, never "already shown above", when nothing above shows it', async () => {
+    const reply = { ts: '1796284999.000100', thread_ts: LINK_TS, user: 'U2', text: 'a reply' };
+    const replyLink = link('C2', 'p1796284999000100');
+    const threadLink = link('C2', 'p1796291118793279', `?thread_ts=${LINK_TS}`);
+    fake.linked[`C2:${reply.ts}`] = [reply];
+    fake.linked[`C2:${LINK_TS}`] = [lmsg(0), reply];
+    const first = await threadContext(input(wrap(threadLink)));
+    mailbox.inbound = [{ timestamp: 't', kind: 'chat', content: JSON.stringify({ text: 'x', block: linked(first) }) }];
+    const t = texts(await threadContext(input(`${wrap(threadLink)} ${wrap(replyLink)}`)));
+    expect(t.some((x) => x.endsWith('already shown above.'))).toBe(false);
+    expect(t.filter((x) => x.endsWith('was already shown to you earlier in this session.'))).toHaveLength(2);
+  });
+
   it('does not look at the current channel when there is nothing to read', async () => {
     await threadContext(input('no links here'));
     expect(fake.calls.some((c) => c.method === 'conversations.info')).toBe(false);

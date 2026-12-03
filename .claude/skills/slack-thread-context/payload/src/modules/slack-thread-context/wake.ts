@@ -502,10 +502,13 @@ function createLinkedRun(c: LinkedCtx, own: string, tagging: string) {
   /** Why no linked thread may be read from this conversation (Slack Connect, or unknown), or null. */
   let gate: Promise<string | null> | undefined;
   const currentGate = (): Promise<string | null> =>
-    (gate ??= channelInfo(c.token, c.current.channel).then(
-      (info) => (info.isExtShared ? 'this channel is shared with another organization.' : null),
-      (err: unknown) => `this channel could not be checked (Slack error ${slackErrorCode(err)}).`,
-    ));
+    // A DM's only other member is the tagger, who passes the membership check anyway; checking it would need im:read.
+    (gate ??= c.inDm
+      ? Promise.resolve(null)
+      : channelInfo(c.token, c.current.channel).then(
+          (info) => (info.isExtShared ? 'this channel is shared with another organization.' : null),
+          (err: unknown) => `this channel could not be checked (Slack error ${slackErrorCode(err)}).`,
+        ));
 
   async function readOne(link: Permalink): Promise<LinkedRead> {
     const notRead = (why: string): LinkedRead => ({ kind: 'note', tail: ` not read: ${why}` });
@@ -615,7 +618,7 @@ function createLinkedRun(c: LinkedCtx, own: string, tagging: string) {
         const visited = new Set<string>([currentKey]);
         /** A thread is shown once; its root decides. */
         const fresh = (r: LinkedRead | null): boolean => {
-          if (!r?.rootKey) return true;
+          if (r?.kind !== 'thread') return true; // notes show nothing, so they claim no root
           if (visited.has(r.rootKey)) return false;
           visited.add(r.rootKey);
           exclude.add(r.rootKey);
